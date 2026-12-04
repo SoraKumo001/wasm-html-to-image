@@ -11,19 +11,19 @@
     "notation-diff": "node scripts/notation-diff.mjs --check"
   },
   "dependencies": {
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "wasm-html-to-image": "workspace:*"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

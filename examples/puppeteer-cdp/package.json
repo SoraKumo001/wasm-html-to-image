@@ -9,11 +9,11 @@
     "build": "tsc"
   },
   "dependencies": {
-    "puppeteer-core": "^25.18.1",
+    "puppeteer-core": "^26.0.0",
     "wasm-html-to-image-cdp": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
