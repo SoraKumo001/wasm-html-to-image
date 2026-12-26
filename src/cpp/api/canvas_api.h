@@ -129,6 +129,7 @@ class CanvasInstance {
 
    private:
     SkPaint build_paint(bool is_stroke) const;
+    SkPaint build_image_paint() const;
     SkSamplingOptions current_sampling() const;
     bool draw_sk_image(const sk_sp<SkImage>& img, double sx, double sy, double sw, double sh,
                        double dx, double dy, double dw, double dh, bool has_src_rect);

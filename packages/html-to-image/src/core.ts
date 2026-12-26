@@ -366,82 +366,86 @@ export async function htmlToImage(
 ): Promise<RenderResult<Uint8Array | string>> {
   if (options.mermaid) return renderMermaidInput((o) => htmlToImage(module, o), { ...options, mermaid: options.mermaid });
   const orch = createOrchestration(module, options);
-  const { format, width, emitLog, logged, loggedBinding } = orch;
-  emitLog(LogLevel.Info, `render start: format=${format} width=${width}`);
+  try {
+    const { format, width, emitLog, logged, loggedBinding } = orch;
+    emitLog(LogLevel.Info, `render start: format=${format} width=${width}`);
 
-  // ---- Image input: skip rendering, straight to converter_* ----
-  if (isImageInput(options.value)) {
-    // An SVG with text goes through the page pipeline first: the converter has no fonts to draw it with.
-    if (format !== "none") {
-      const bytes = imageBytesFromUnknown(options.value);
-      const text = sniffImageFormat(bytes) === "svg" ? new TextDecoder().decode(bytes) : "";
-      if (text && svgHasText(text)) {
-        const size = svgIntrinsicSize(text);
-        const drawn = await htmlToImage(module, {
-          ...options,
-          value: svgPage(bytes, size),
-          width: Math.ceil(size.width),
-          height: Math.ceil(size.height),
-          format: "png",
-          crop: undefined,
-          fit: undefined,
-          scale: undefined,
-        });
-        const out = await htmlToImage(module, { ...options, value: drawn.data as Uint8Array });
-        return { ...out, originalFormat: "svg" };
+    // ---- Image input: skip rendering, straight to converter_* ----
+    if (isImageInput(options.value)) {
+      // An SVG with text goes through the page pipeline first: the converter has no fonts to draw it with.
+      if (format !== "none") {
+        const bytes = imageBytesFromUnknown(options.value);
+        const text = sniffImageFormat(bytes) === "svg" ? new TextDecoder().decode(bytes) : "";
+        if (text && svgHasText(text)) {
+          const size = svgIntrinsicSize(text);
+          const drawn = await htmlToImage(module, {
+            ...options,
+            value: svgPage(bytes, size),
+            width: Math.ceil(size.width),
+            height: Math.ceil(size.height),
+            format: "png",
+            crop: undefined,
+            fit: undefined,
+            scale: undefined,
+          });
+          const out = await htmlToImage(module, { ...options, value: drawn.data as Uint8Array });
+          return { ...out, originalFormat: "svg" };
+        }
       }
+      return await runImageInput(module, options.value, orch);
     }
-    return runImageInput(module, options.value, orch);
-  }
 
-  // ---- HTML input: resolve resources on the instance, then render ----
-  // (unified `html_to_image` builds its own instance internally and cannot
-  // see pre-resolved fonts/images, so it is only a legacy fallback here).
-  if (format === "none") {
-    throw logged(
-      "wasm-html-to-image: 'none' format is only supported for image inputs",
+    // ---- HTML input: resolve resources on the instance, then render ----
+    // (unified `html_to_image` builds its own instance internally and cannot
+    // see pre-resolved fonts/images, so it is only a legacy fallback here).
+    if (format === "none") {
+      throw logged(
+        "wasm-html-to-image: 'none' format is only supported for image inputs",
+      );
+    }
+    const rawHtmls = await resolveHtmlSource(orch);
+    const htmls = await inlineExternalSvgSprites(
+      rawHtmls,
+      orch.baseUrl,
+      orch.userAgent,
+      orch.resolveCtx,
     );
+    const satoruOpts = buildFullSatoruOptions({
+      crop: orch.crop,
+      fit: orch.fit,
+      textToPaths: orch.textToPaths,
+      mediaTypeInt: orch.mediaTypeInt,
+      colorSpace: orch.colorSpace,
+      scale: orch.scale,
+      pdfOutline: orch.pdfOutline,
+      pdfBackground: orch.pdfBackground,
+      pdfTitle: orch.pdfTitle,
+      pdfAuthor: orch.pdfAuthor,
+      pdfSubject: orch.pdfSubject,
+      pdfKeywords: orch.pdfKeywords,
+      pdfCreator: orch.pdfCreator,
+      pdfProducer: orch.pdfProducer,
+      pdfMargin: orch.pdfMargin,
+      pdfHeader: orch.pdfHeader,
+      pdfFooter: orch.pdfFooter,
+      pdfSkipRunning: orch.pdfSkipRunning,
+      decodedImageMaxBytes: orch.decodedImageMaxBytes,
+    });
+
+    const inst = await tryRunHtmlInstance(
+      module,
+      htmls,
+      satoruOpts,
+      DEFAULT_FONT_MAP,
+      orch,
+    );
+    if (inst) return inst;
+
+    // Legacy fallback for builds without instance render bindings.
+    const legacy = await tryRunLegacyFallback(module, htmls, satoruOpts, orch);
+    if (legacy) return legacy;
+    throw loggedBinding("satoru_render");
+  } finally {
+    orch.dispose();
   }
-  const rawHtmls = await resolveHtmlSource(orch);
-  const htmls = await inlineExternalSvgSprites(
-    rawHtmls,
-    orch.baseUrl,
-    orch.userAgent,
-    orch.resolveCtx,
-  );
-  const satoruOpts = buildFullSatoruOptions({
-    crop: orch.crop,
-    fit: orch.fit,
-    textToPaths: orch.textToPaths,
-    mediaTypeInt: orch.mediaTypeInt,
-    colorSpace: orch.colorSpace,
-    scale: orch.scale,
-    pdfOutline: orch.pdfOutline,
-    pdfBackground: orch.pdfBackground,
-    pdfTitle: orch.pdfTitle,
-    pdfAuthor: orch.pdfAuthor,
-    pdfSubject: orch.pdfSubject,
-    pdfKeywords: orch.pdfKeywords,
-    pdfCreator: orch.pdfCreator,
-    pdfProducer: orch.pdfProducer,
-    pdfMargin: orch.pdfMargin,
-    pdfHeader: orch.pdfHeader,
-    pdfFooter: orch.pdfFooter,
-    pdfSkipRunning: orch.pdfSkipRunning,
-    decodedImageMaxBytes: orch.decodedImageMaxBytes,
-  });
-
-  const inst = await tryRunHtmlInstance(
-    module,
-    htmls,
-    satoruOpts,
-    DEFAULT_FONT_MAP,
-    orch,
-  );
-  if (inst) return inst;
-
-  // Legacy fallback for builds without instance render bindings.
-  const legacy = await tryRunLegacyFallback(module, htmls, satoruOpts, orch);
-  if (legacy) return legacy;
-  throw loggedBinding("satoru_render");
 }

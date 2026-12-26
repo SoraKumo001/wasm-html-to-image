@@ -93,13 +93,35 @@ export class CanvasImageData {
   constructor(data: Uint8ClampedArray, sw: number, sh?: number);
   constructor(a: number | Uint8ClampedArray, b: number, c?: number) {
     if (typeof a === "number") {
-      this.width = a;
-      this.height = b;
-      this.data = new Uint8ClampedArray(a * b * 4);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) {
+        throw new RangeError(
+          `CanvasImageData: width and height must be positive finite numbers, got (${a}, ${b})`,
+        );
+      }
+      this.width = Math.trunc(a);
+      this.height = Math.trunc(b);
+      this.data = new Uint8ClampedArray(this.width * this.height * 4);
     } else {
+      if (!Number.isFinite(b) || b <= 0) {
+        throw new RangeError(
+          `CanvasImageData: width must be a positive finite number, got ${b}`,
+        );
+      }
+      const w = Math.trunc(b);
+      if (a.length === 0 || a.length % 4 !== 0 || (a.length / 4) % w !== 0) {
+        throw new RangeError(
+          `CanvasImageData: data length (${a.length}) is not a valid multiple of 4 * width (${w})`,
+        );
+      }
+      const computedH = a.length / 4 / w;
+      if (c !== undefined && (!Number.isFinite(c) || Math.trunc(c) !== computedH)) {
+        throw new RangeError(
+          `CanvasImageData: height (${c}) does not match data length and width (${computedH})`,
+        );
+      }
       this.data = a;
-      this.width = b;
-      this.height = c ?? Math.floor(a.length / 4 / b);
+      this.width = w;
+      this.height = computedH;
     }
   }
 }
@@ -331,6 +353,7 @@ export class CanvasRenderingContext2D {
   private ops: number[] = [];
   private args: number[] = [];
   private strings: string[] = [];
+  private currentPath: PathCmd[] = [];
   private state: StateSnapshot = { ...DEFAULT_STATE, lineDash: [] };
   private stack: StateSnapshot[] = [];
 
@@ -346,6 +369,7 @@ export class CanvasRenderingContext2D {
     this.ops.length = 0;
     this.args.length = 0;
     this.strings.length = 0;
+    this.currentPath.length = 0;
     this.state = { ...DEFAULT_STATE, lineDash: [] };
     this.stack.length = 0;
   }
@@ -377,7 +401,14 @@ export class CanvasRenderingContext2D {
 
   private pushGradient(isStroke: boolean, g: CanvasGradient): void {
     const stops = g._stops;
-    if (stops.length === 0) return;
+    if (stops.length === 0) {
+      this.push(
+        isStroke ? Op.SetStrokeColor : Op.SetFillColor,
+        undefined,
+        ["rgba(0,0,0,0)"],
+      );
+      return;
+    }
     const numArgs = [...g._params, stops.length];
     const strArgs: string[] = [];
     for (const s of stops) {
@@ -471,7 +502,12 @@ export class CanvasRenderingContext2D {
   }
 
   setLineDash(segments: number[]): void {
-    const clean = segments.filter((n) => Number.isFinite(n) && n >= 0);
+    const clean: number[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const n = Number(segments[i]);
+      if (!Number.isFinite(n) || n < 0) return;
+      clean.push(n);
+    }
     const normalized = clean.length % 2 === 1 ? [...clean, ...clean] : clean;
     this.state.lineDash = normalized;
     this.push(Op.SetLineDash, [normalized.length, ...normalized]);
@@ -670,20 +706,26 @@ export class CanvasRenderingContext2D {
   }
 
   // --- Paths ---
+  private pushPath(op: Op, numArgs?: number[]): void {
+    this.currentPath.push(numArgs ? { op, args: numArgs } : { op });
+    this.push(op, numArgs);
+  }
+
   beginPath(): void {
+    this.currentPath.length = 0;
     this.push(Op.BeginPath);
   }
   closePath(): void {
-    this.push(Op.ClosePath);
+    this.pushPath(Op.ClosePath);
   }
   moveTo(x: number, y: number): void {
-    this.push(Op.MoveTo, [x, y]);
+    this.pushPath(Op.MoveTo, [x, y]);
   }
   lineTo(x: number, y: number): void {
-    this.push(Op.LineTo, [x, y]);
+    this.pushPath(Op.LineTo, [x, y]);
   }
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
-    this.push(Op.QuadraticCurveTo, [cpx, cpy, x, y]);
+    this.pushPath(Op.QuadraticCurveTo, [cpx, cpy, x, y]);
   }
   bezierCurveTo(
     cp1x: number,
@@ -693,7 +735,7 @@ export class CanvasRenderingContext2D {
     x: number,
     y: number,
   ): void {
-    this.push(Op.BezierCurveTo, [cp1x, cp1y, cp2x, cp2y, x, y]);
+    this.pushPath(Op.BezierCurveTo, [cp1x, cp1y, cp2x, cp2y, x, y]);
   }
   arc(
     x: number,
@@ -703,7 +745,7 @@ export class CanvasRenderingContext2D {
     endAngle: number,
     counterclockwise = false,
   ): void {
-    this.push(Op.Arc, [
+    this.pushPath(Op.Arc, [
       x,
       y,
       radius,
@@ -713,7 +755,7 @@ export class CanvasRenderingContext2D {
     ]);
   }
   arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
-    this.push(Op.ArcTo, [x1, y1, x2, y2, radius]);
+    this.pushPath(Op.ArcTo, [x1, y1, x2, y2, radius]);
   }
   ellipse(
     x: number,
@@ -725,7 +767,7 @@ export class CanvasRenderingContext2D {
     endAngle: number,
     counterclockwise = false,
   ): void {
-    this.push(Op.Ellipse, [
+    this.pushPath(Op.Ellipse, [
       x,
       y,
       radiusX,
@@ -737,7 +779,7 @@ export class CanvasRenderingContext2D {
     ]);
   }
   rect(x: number, y: number, w: number, h: number): void {
-    this.push(Op.Rect, [x, y, w, h]);
+    this.pushPath(Op.Rect, [x, y, w, h]);
   }
   roundRect(
     x: number,
@@ -746,12 +788,12 @@ export class CanvasRenderingContext2D {
     h: number,
     radii: number | number[] = 0,
   ): void {
-    this.push(Op.RoundRect, [x, y, w, h, ...normalizeRadii(radii)]);
+    this.pushPath(Op.RoundRect, [x, y, w, h, ...normalizeRadii(radii)]);
   }
 
-  private replayPath2D(path: CanvasPath2D): void {
+  private replayCmds(cmds: PathCmd[]): void {
     this.push(Op.BeginPath);
-    for (const cmd of path._cmds) {
+    for (const cmd of cmds) {
       this.push(
         cmd.op,
         cmd.args,
@@ -770,23 +812,31 @@ export class CanvasRenderingContext2D {
       this.pushGradient(false, this.state.fillStyle);
     }
     let rule: CanvasFillRule = "nonzero";
-    if (pathOrRule instanceof CanvasPath2D) {
-      this.replayPath2D(pathOrRule);
+    const isExternalPath = pathOrRule instanceof CanvasPath2D;
+    if (isExternalPath) {
+      this.replayCmds(pathOrRule._cmds);
       if (maybeRule) rule = maybeRule;
     } else if (pathOrRule) {
       rule = pathOrRule;
     }
     this.push(Op.Fill, [rule === "evenodd" ? 1 : 0]);
+    if (isExternalPath) {
+      this.replayCmds(this.currentPath);
+    }
   }
 
   stroke(path?: CanvasPath2D): void {
     if (this.state.strokeStyle instanceof CanvasGradient) {
       this.pushGradient(true, this.state.strokeStyle);
     }
-    if (path instanceof CanvasPath2D) {
-      this.replayPath2D(path);
+    const isExternalPath = path instanceof CanvasPath2D;
+    if (isExternalPath) {
+      this.replayCmds(path._cmds);
     }
     this.push(Op.Stroke);
+    if (isExternalPath) {
+      this.replayCmds(this.currentPath);
+    }
   }
 
   clip(fillRule?: CanvasFillRule): void;
@@ -796,13 +846,17 @@ export class CanvasRenderingContext2D {
     maybeRule?: CanvasFillRule,
   ): void {
     let rule: CanvasFillRule = "nonzero";
-    if (pathOrRule instanceof CanvasPath2D) {
-      this.replayPath2D(pathOrRule);
+    const isExternalPath = pathOrRule instanceof CanvasPath2D;
+    if (isExternalPath) {
+      this.replayCmds(pathOrRule._cmds);
       if (maybeRule) rule = maybeRule;
     } else if (pathOrRule) {
       rule = pathOrRule;
     }
     this.push(Op.ClipPath, [rule === "evenodd" ? 1 : 0]);
+    if (isExternalPath) {
+      this.replayCmds(this.currentPath);
+    }
   }
 
   // --- Images & Pixel Data ---
@@ -845,7 +899,8 @@ export class CanvasRenderingContext2D {
       dy = b,
       dw = 0,
       dh = 0,
-      hasSrc = false;
+      hasSrc = false,
+      hasDstSize = false;
     if (e !== undefined) {
       sx = a;
       sy = b;
@@ -856,10 +911,15 @@ export class CanvasRenderingContext2D {
       dw = g!;
       dh = h!;
       hasSrc = true;
+      hasDstSize = true;
     } else if (c !== undefined) {
       dw = c;
       dh = d!;
+      hasDstSize = true;
     }
+
+    if (hasDstSize && (dw === 0 || dh === 0)) return;
+    if (hasSrc && (sw === 0 || sh === 0)) return;
 
     const backingCanvas =
       image instanceof Canvas
@@ -992,6 +1052,12 @@ export class Canvas {
     }
   }
 
+  resize(width: number, height: number): void {
+    this.ensureAlive();
+    this.mod.canvas_resize!(this._inst, width, height);
+    this.ctx2d?._resetState();
+  }
+
   get width(): number {
     this.ensureAlive();
     return this.mod.canvas_get_width!(this._inst);
@@ -999,8 +1065,7 @@ export class Canvas {
   set width(w: number) {
     this.ensureAlive();
     const h = this.mod.canvas_get_height!(this._inst);
-    this.mod.canvas_resize!(this._inst, w, h);
-    this.ctx2d?._resetState();
+    this.resize(w, h);
   }
 
   get height(): number {
@@ -1010,8 +1075,7 @@ export class Canvas {
   set height(h: number) {
     this.ensureAlive();
     const w = this.mod.canvas_get_width!(this._inst);
-    this.mod.canvas_resize!(this._inst, w, h);
-    this.ctx2d?._resetState();
+    this.resize(w, h);
   }
 
   getContext(contextId: "2d"): CanvasRenderingContext2D;

@@ -180,9 +180,95 @@ describe("HTML <canvas> + wasm-quickjs-dom integration", () => {
       const blob = await offscreen.convertToBlob({ type: "image/png" });
       expect(blob.type).toBe("image/png");
       expect(blob.size).toBeGreaterThan(20);
+
+      // Re-setting same width via setAttribute clears the canvas per spec
+      canvas.setAttribute("width", "60");
+      expect(Array.from(ctx.getImageData(50, 50, 1, 1).data)).toEqual([
+        0, 0, 0, 0,
+      ]);
     } finally {
       bridge.dispose();
       unregister();
+    }
+  });
+
+  it("blocks disallowed guest provider ops, normalizes lineDash/MIME, and cleans up on dispose", async () => {
+    const mod = await loadHtmlToImageModule();
+    let bridge: CanvasBridge | undefined;
+    const dom = await createDOM(
+      { html: `<canvas id="c" width="20" height="20"></canvas>` },
+      {
+        settleMs: 0,
+        async beforeStart(page) {
+          bridge = await installCanvasBridge(page.dom, mod);
+        },
+      },
+    );
+
+    try {
+      const res = await dom.eval(async () => {
+        const c = document.getElementById("c") as HTMLCanvasElement;
+        const ctx = c.getContext("2d")!;
+        ctx.fillStyle = "#00aa55";
+        ctx.fillRect(0, 0, 20, 20);
+
+        // Attempt to tamper with host CanvasRenderingContext2D internals via __canvasProvider
+        const prov = (globalThis as Record<string, unknown>).__canvasProvider as (
+          s: string,
+        ) => string;
+        prov(
+          JSON.stringify({
+            t: "batch",
+            id: (c as unknown as { __cid: number }).__cid,
+            ops: [
+              ["prop", "inst", 0],
+              ["prop", "__proto__", {}],
+              ["_resetState"],
+            ],
+          }),
+        );
+
+        // LineDash parity
+        ctx.setLineDash([3]);
+        const dash1 = ctx.getLineDash();
+        ctx.setLineDash([1, -2]);
+        const dash2 = ctx.getLineDash();
+
+        // Unsupported MIME falls back to image/png in Blob.type
+        const oc = new OffscreenCanvas(4, 4);
+        const octx = oc.getContext("2d")!;
+        octx.fillStyle = "#112233";
+        octx.fillRect(0, 0, 4, 4);
+        const blob = await oc.convertToBlob({ type: "image/gif" });
+
+        return {
+          px: Array.from(ctx.getImageData(5, 5, 1, 1).data),
+          dash1,
+          dash2,
+          blobType: blob.type,
+        };
+      });
+
+      expect(res.px).toEqual([0, 0xaa, 0x55, 255]);
+      expect(res.dash1).toEqual([3, 3]);
+      expect(res.dash2).toEqual([3, 3]);
+      expect(res.blobType).toBe("image/png");
+
+      // After dispose, bridge hooks should be removed cleanly
+      bridge?.dispose();
+      const afterDispose = await dom.eval(() => {
+        const g = globalThis as Record<string, unknown>;
+        const c2 = document.createElement("canvas");
+        return {
+          hasProvider: "__canvasProvider" in g,
+          ctx: c2.getContext("2d"),
+        };
+      });
+      expect(afterDispose.hasProvider).toBe(false);
+      expect(afterDispose.ctx).toBeNull();
+    } finally {
+      bridge?.dispose();
+      dom.close();
     }
   });
 });

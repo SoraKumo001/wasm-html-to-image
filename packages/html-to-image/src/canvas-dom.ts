@@ -32,13 +32,76 @@ function base64ToUint8(b64: string): Uint8Array {
   return out;
 }
 
+const ALLOWED_PATH_OPS = new Set([
+  "closePath",
+  "moveTo",
+  "lineTo",
+  "quadraticCurveTo",
+  "bezierCurveTo",
+  "arc",
+  "arcTo",
+  "ellipse",
+  "rect",
+  "roundRect",
+]);
+
+const ALLOWED_CTX_PROPS = new Set([
+  "fillStyle",
+  "strokeStyle",
+  "lineWidth",
+  "lineCap",
+  "lineJoin",
+  "miterLimit",
+  "lineDashOffset",
+  "globalAlpha",
+  "globalCompositeOperation",
+  "shadowColor",
+  "shadowBlur",
+  "shadowOffsetX",
+  "shadowOffsetY",
+  "filter",
+  "imageSmoothingEnabled",
+  "imageSmoothingQuality",
+]);
+
+const ALLOWED_CTX_METHODS = new Set([
+  "save",
+  "restore",
+  "setLineDash",
+  "translate",
+  "scale",
+  "rotate",
+  "transform",
+  "setTransform",
+  "resetTransform",
+  "fillRect",
+  "strokeRect",
+  "clearRect",
+  "beginPath",
+  "closePath",
+  "moveTo",
+  "lineTo",
+  "quadraticCurveTo",
+  "bezierCurveTo",
+  "arc",
+  "arcTo",
+  "ellipse",
+  "rect",
+  "roundRect",
+  "fill",
+  "stroke",
+  "clip",
+]);
+
 function buildPath2D(cmds: unknown[][]): CanvasPath2D {
   const path = new CanvasPath2D();
   for (const c of cmds) {
-    const op = c[0] as string;
+    if (!Array.isArray(c)) continue;
+    const op = c[0];
+    if (typeof op !== "string") continue;
     if (op === "svg") {
       path.addPath(new CanvasPath2D(String(c[1] ?? "")));
-    } else {
+    } else if (ALLOWED_PATH_OPS.has(op)) {
       const fn = (path as unknown as Record<string, (...a: unknown[]) => void>)[
         op
       ];
@@ -100,30 +163,38 @@ const GUEST_CANVAS_SCRIPT = `(function () {
   }
 
   function makeCtx(canvas, id) {
-    var state = {
-      fillStyle: "#000000",
-      strokeStyle: "#000000",
-      lineWidth: 1,
-      lineCap: "butt",
-      lineJoin: "miter",
-      miterLimit: 10,
-      lineDash: [],
-      lineDashOffset: 0,
-      globalAlpha: 1,
-      globalCompositeOperation: "source-over",
-      shadowColor: "rgba(0, 0, 0, 0)",
-      shadowBlur: 0,
-      shadowOffsetX: 0,
-      shadowOffsetY: 0,
-      filter: "none",
-      imageSmoothingEnabled: true,
-      imageSmoothingQuality: "medium"
-    };
+    function makeDefaultState() {
+      return {
+        fillStyle: "#000000",
+        strokeStyle: "#000000",
+        lineWidth: 1,
+        lineCap: "butt",
+        lineJoin: "miter",
+        miterLimit: 10,
+        lineDash: [],
+        lineDashOffset: 0,
+        globalAlpha: 1,
+        globalCompositeOperation: "source-over",
+        shadowColor: "rgba(0, 0, 0, 0)",
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        filter: "none",
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "medium"
+      };
+    }
+    var state = makeDefaultState();
     var stack = [];
     var ctx = {
       canvas: canvas,
       _id: id,
       _ops: [],
+      _reset: function () {
+        this._ops.length = 0;
+        state = makeDefaultState();
+        stack.length = 0;
+      },
       _push: function (op) {
         this._ops.push(op);
         if (this._ops.length >= 512) flushCtx(this);
@@ -140,7 +211,14 @@ const GUEST_CANVAS_SCRIPT = `(function () {
         this._push(["restore"]);
       },
       setLineDash: function (segs) {
-        state.lineDash = Array.isArray(segs) ? segs.slice() : [];
+        if (!Array.isArray(segs)) return;
+        var clean = [];
+        for (var i = 0; i < segs.length; i++) {
+          var n = Number(segs[i]);
+          if (!isFinite(n) || n < 0) return;
+          clean.push(n);
+        }
+        state.lineDash = clean.length % 2 === 1 ? clean.concat(clean) : clean;
         this._push(["setLineDash", state.lineDash]);
       },
       getLineDash: function () {
@@ -196,6 +274,9 @@ const GUEST_CANVAS_SCRIPT = `(function () {
       },
       drawImage: function (img) {
         var rest = Array.prototype.slice.call(arguments, 1);
+        if (img && !img.__cid && typeof img.getContext === "function") {
+          ensureCanvasCtx(img);
+        }
         if (img && img.__cid) {
           var srcCtx = ctxMap.get(img);
           if (srcCtx) flushCtx(srcCtx);
@@ -211,7 +292,9 @@ const GUEST_CANVAS_SCRIPT = `(function () {
       getImageData: function (sx, sy, sw, sh) {
         flushCtx(this);
         var b64 = callHost({ t: "getImageData", id: this._id, sx: sx, sy: sy, sw: sw, sh: sh });
-        var data = b64 ? bytesFromB64(b64) : new Uint8ClampedArray(sw * sh * 4);
+        var w = sw > 0 ? Math.trunc(sw) : 0;
+        var h = sh > 0 ? Math.trunc(sh) : 0;
+        var data = b64 ? bytesFromB64(b64) : new Uint8ClampedArray(w * h * 4);
         return new g.ImageData(data, sw, sh);
       },
       putImageData: function (imgData, dx, dy) {
@@ -286,6 +369,28 @@ const GUEST_CANVAS_SCRIPT = `(function () {
     }
   };
 
+  g.__discardGuestCanvas = function (id) {
+    for (var i = 0; i < activeCanvases.length; i++) {
+      var c = activeCanvases[i];
+      var ctx = c && ctxMap.get(c);
+      if (ctx && ctx._id === id) {
+        ctx._reset();
+        return;
+      }
+    }
+  };
+
+  function dataUrlToBlob(url, fallbackType) {
+    var comma = url.indexOf(",");
+    var mimeMatch = /^data:([^;,]+)/.exec(url);
+    var outMime = mimeMatch ? mimeMatch[1] : (fallbackType || "image/png");
+    var b64 = comma >= 0 ? url.slice(comma + 1) : "";
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new g.Blob([bytes], { type: outMime });
+  }
+
   g.__edgeSetCanvasAdapter({
     getContext: function (canvas, type) {
       if (type !== "2d") return null;
@@ -294,7 +399,7 @@ const GUEST_CANVAS_SCRIPT = `(function () {
     resize: function (canvas, w, h) {
       var ctx = ctxMap.get(canvas);
       if (!ctx) return;
-      ctx._ops.length = 0;
+      ctx._reset();
       callHost({ t: "resize", id: ctx._id, w: w > 0 ? w : 300, h: h > 0 ? h : 150 });
     },
     toDataURL: function (canvas, type, quality) {
@@ -306,12 +411,7 @@ const GUEST_CANVAS_SCRIPT = `(function () {
     toBlob: function (canvas, cb, type, quality) {
       var url = this.toDataURL(canvas, type, quality);
       if (!url) return undefined;
-      var comma = url.indexOf(",");
-      var b64 = comma >= 0 ? url.slice(comma + 1) : "";
-      var bin = atob(b64);
-      var bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      var blob = new g.Blob([bytes], { type: type || "image/png" });
+      var blob = dataUrlToBlob(url, type);
       if (typeof cb === "function") g.setTimeout(function () { cb(blob); }, 0);
       return undefined;
     },
@@ -320,12 +420,7 @@ const GUEST_CANVAS_SCRIPT = `(function () {
       var quality = options && options.quality;
       var url = this.toDataURL(canvas, type, quality);
       if (!url) return undefined;
-      var comma = url.indexOf(",");
-      var b64 = comma >= 0 ? url.slice(comma + 1) : "";
-      var bin = atob(b64);
-      var bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return Promise.resolve(new g.Blob([bytes], { type: type }));
+      return Promise.resolve(dataUrlToBlob(url, type));
     },
     prepareSerialize: function (doc) {
       for (var i = 0; i < activeCanvases.length; i++) {
@@ -475,18 +570,21 @@ export async function installCanvasBridge(
     if (!entry) return "";
 
     if (t === "resize") {
-      entry.canvas.width = Number(req.w) || 300;
-      entry.canvas.height = Number(req.h) || 150;
+      entry.canvas.resize(Number(req.w) || 300, Number(req.h) || 150);
       return "";
     }
 
     if (t === "batch") {
-      const ops = req.ops as unknown[][];
+      const ops = req.ops;
+      if (!Array.isArray(ops)) return "";
       const ctx = entry.ctx;
       for (const op of ops) {
-        const name = op[0] as string;
+        if (!Array.isArray(op)) continue;
+        const name = op[0];
+        if (typeof name !== "string") continue;
         if (name === "prop") {
-          const prop = op[1] as string;
+          const prop = op[1];
+          if (typeof prop !== "string" || !ALLOWED_CTX_PROPS.has(prop)) continue;
           const val = op[2];
           if (prop === "fillStyle" || prop === "strokeStyle") {
             ctx[prop] = resolveStyle(ctx, val);
@@ -494,14 +592,17 @@ export async function installCanvasBridge(
             (ctx as unknown as Record<string, unknown>)[prop] = val;
           }
         } else if (name === "fillPath") {
+          if (!Array.isArray(op[1])) continue;
           const p = buildPath2D(op[1] as unknown[][]);
-          ctx.fill(p, (op[2] as "nonzero" | "evenodd") ?? "nonzero");
+          ctx.fill(p, op[2] === "evenodd" ? "evenodd" : "nonzero");
         } else if (name === "strokePath") {
+          if (!Array.isArray(op[1])) continue;
           const p = buildPath2D(op[1] as unknown[][]);
           ctx.stroke(p);
         } else if (name === "clipPath") {
+          if (!Array.isArray(op[1])) continue;
           const p = buildPath2D(op[1] as unknown[][]);
-          ctx.clip(p, (op[2] as "nonzero" | "evenodd") ?? "nonzero");
+          ctx.clip(p, op[2] === "evenodd" ? "evenodd" : "nonzero");
         } else if (name === "drawImage") {
           const srcEntry = canvases.get(op[1] as number);
           if (srcEntry) {
@@ -514,6 +615,9 @@ export async function installCanvasBridge(
           const bytes = base64ToUint8(String(op[1]));
           const w = Number(op[4]);
           const h = Number(op[5]);
+          if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+            continue;
+          }
           ctx.putImageData(
             new CanvasImageData(
               new Uint8ClampedArray(
@@ -527,7 +631,7 @@ export async function installCanvasBridge(
             Number(op[2]),
             Number(op[3]),
           );
-        } else {
+        } else if (ALLOWED_CTX_METHODS.has(name)) {
           const fn = (ctx as unknown as Record<string, (...a: unknown[]) => void>)[
             name
           ];
@@ -564,11 +668,23 @@ export async function installCanvasBridge(
   const restoreCallbacks: Array<() => void> = [];
 
   const installHostHooks = () => {
-    const syncHostSize = (el: object, entry: { canvas: Canvas; ctx: CanvasRenderingContext2D }) => {
+    const discardGuest = (id: number) => {
+      const discard = bridgeWin.__discardGuestCanvas;
+      if (typeof discard === "function") discard(id);
+    };
+
+    const syncHostSize = (
+      el: object,
+      id: number,
+      entry: { canvas: Canvas; ctx: CanvasRenderingContext2D },
+      forceReset = false,
+    ) => {
       const w = Number((el as { width?: number }).width) || 300;
       const h = Number((el as { height?: number }).height) || 150;
-      if (w > 0 && w !== entry.canvas.width) entry.canvas.width = w;
-      if (h > 0 && h !== entry.canvas.height) entry.canvas.height = h;
+      if (forceReset || w !== entry.canvas.width || h !== entry.canvas.height) {
+        discardGuest(id);
+        entry.canvas.resize(w > 0 ? w : 300, h > 0 ? h : 150);
+      }
     };
 
     const ensureHostEntry = (el: object): { id: number; canvas: Canvas; ctx: CanvasRenderingContext2D } | null => {
@@ -581,7 +697,7 @@ export async function installCanvasBridge(
       }
       const entry = canvases.get(id);
       if (!entry) return null;
-      syncHostSize(el, entry);
+      syncHostSize(el, id, entry);
       (entry.ctx as unknown as { canvas: unknown }).canvas = el;
       return { id, ...entry };
     };
@@ -621,7 +737,7 @@ export async function installCanvasBridge(
             if (lower === "width" || lower === "height") {
               const id = hostElementIds.get(this);
               const entry = id !== undefined ? canvases.get(id) : undefined;
-              if (entry) syncHostSize(this, entry);
+              if (id !== undefined && entry) syncHostSize(this, id, entry, true);
             }
           },
         });
@@ -638,7 +754,7 @@ export async function installCanvasBridge(
             if (lower === "width" || lower === "height") {
               const id = hostElementIds.get(this);
               const entry = id !== undefined ? canvases.get(id) : undefined;
-              if (entry) syncHostSize(this, entry);
+              if (id !== undefined && entry) syncHostSize(this, id, entry, true);
             }
           },
         });
@@ -803,6 +919,20 @@ export async function installCanvasBridge(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    try {
+      const setAdapter = bridgeWin.__edgeSetCanvasAdapter;
+      if (typeof setAdapter === "function") setAdapter(null);
+    } catch {
+      // ignore teardown errors
+    }
+    try {
+      delete bridgeWin.__canvasProvider;
+      delete bridgeWin.__registerHostCanvas;
+      delete bridgeWin.__flushGuestCanvas;
+      delete bridgeWin.__discardGuestCanvas;
+    } catch {
+      // ignore teardown errors
+    }
     for (const fn of restoreCallbacks.reverse()) {
       try {
         fn();

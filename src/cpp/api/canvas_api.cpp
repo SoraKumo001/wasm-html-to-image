@@ -294,6 +294,39 @@ SkPaint CanvasInstance::build_paint(bool is_stroke) const {
     return paint;
 }
 
+SkPaint CanvasInstance::build_image_paint() const {
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setBlendMode(current_state.blend_mode);
+    paint.setAlphaf(std::clamp(current_state.global_alpha, 0.0f, 1.0f));
+
+    sk_sp<SkImageFilter> img_filter = current_state.filter;
+    uint8_t shadow_a = SkColorGetA(current_state.shadow_color);
+    if (shadow_a > 0 &&
+        (current_state.shadow_blur > 0.0f || current_state.shadow_offset_x != 0.0f ||
+         current_state.shadow_offset_y != 0.0f)) {
+        float dx = current_state.shadow_offset_x;
+        float dy = current_state.shadow_offset_y;
+        if (canvas) {
+            SkMatrix inv;
+            if (canvas->getTotalMatrix().invert(&inv)) {
+                SkVector v = inv.mapVector(dx, dy);
+                dx = v.x();
+                dy = v.y();
+            }
+        }
+        float sigma = std::max(0.0f, current_state.shadow_blur * 0.5f);
+        sk_sp<SkImageFilter> shadow_filter = SkImageFilters::DropShadow(
+            dx, dy, sigma, sigma, current_state.shadow_color, img_filter);
+        img_filter = shadow_filter;
+    }
+    if (img_filter) {
+        paint.setImageFilter(std::move(img_filter));
+    }
+
+    return paint;
+}
+
 bool CanvasInstance::exec_batch(const uint8_t* ops, size_t op_count, const double* args,
                                 size_t arg_count, const std::vector<std::string>& strings) {
     if (!canvas) return false;
@@ -671,19 +704,39 @@ bool CanvasInstance::draw_sk_image(const sk_sp<SkImage>& img, double sx, double 
                                    double sh, double dx, double dy, double dw, double dh,
                                    bool has_src_rect) {
     if (!canvas || !img) return false;
-    SkPaint paint = build_paint(false);
+    SkPaint paint = build_image_paint();
     SkSamplingOptions sampling = current_sampling();
 
-    if (!has_src_rect) {
-        if (dw > 0 && dh > 0) {
-            canvas->drawImageRect(img, SkRect::MakeXYWH((float)dx, (float)dy, (float)dw, (float)dh),
-                                  sampling, &paint);
-        } else {
-            canvas->drawImage(img, (float)dx, (float)dy, sampling, &paint);
-        }
+    if (!has_src_rect && dw == 0.0 && dh == 0.0) {
+        canvas->drawImage(img, (float)dx, (float)dy, sampling, &paint);
+        return true;
+    }
+
+    double src_x = has_src_rect ? sx : 0.0;
+    double src_y = has_src_rect ? sy : 0.0;
+    double src_w = has_src_rect ? sw : (double)img->width();
+    double src_h = has_src_rect ? sh : (double)img->height();
+    if (src_w == 0.0 || src_h == 0.0 || dw == 0.0 || dh == 0.0) return true;
+
+    bool flip_x = (src_w < 0.0) != (dw < 0.0);
+    bool flip_y = (src_h < 0.0) != (dh < 0.0);
+
+    SkRect src_rect = SkRect::MakeXYWH((float)src_x, (float)src_y, (float)src_w, (float)src_h);
+    SkRect dst_rect = SkRect::MakeXYWH((float)dx, (float)dy, (float)dw, (float)dh);
+    src_rect.sort();
+    dst_rect.sort();
+
+    if (flip_x || flip_y) {
+        canvas->save();
+        float cx = dst_rect.centerX();
+        float cy = dst_rect.centerY();
+        canvas->translate(cx, cy);
+        canvas->scale(flip_x ? -1.0f : 1.0f, flip_y ? -1.0f : 1.0f);
+        canvas->translate(-cx, -cy);
+        canvas->drawImageRect(img, src_rect, dst_rect, sampling, &paint,
+                              SkCanvas::kFast_SrcRectConstraint);
+        canvas->restore();
     } else {
-        SkRect src_rect = SkRect::MakeXYWH((float)sx, (float)sy, (float)sw, (float)sh);
-        SkRect dst_rect = SkRect::MakeXYWH((float)dx, (float)dy, (float)dw, (float)dh);
         canvas->drawImageRect(img, src_rect, dst_rect, sampling, &paint,
                               SkCanvas::kFast_SrcRectConstraint);
     }

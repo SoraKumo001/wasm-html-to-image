@@ -48,19 +48,20 @@ export function applyJavaScript<T extends HtmlToImageOptions>(options: T, engine
     }
     const mod = engine.canvasModule ?? (await loadHtmlToImageModule());
     let canvasBridge: CanvasBridge | undefined;
-    const dom = await createDOM(source, {
-      ...(given as Record<string, unknown>),
-      width,
-      quickjsWasm: engine.quickjsWasm,
-      async beforeStart(page) {
-        canvasBridge = await installCanvasBridge(page.dom, mod);
-      },
-    });
+    let dom: QuickJSDOM | undefined;
     try {
+      dom = await createDOM(source, {
+        ...(given as Record<string, unknown>),
+        width,
+        quickjsWasm: engine.quickjsWasm,
+        async beforeStart(page) {
+          canvasBridge = await installCanvasBridge(page.dom, mod);
+        },
+      });
       return { html: dom.serialize(), baseUrl: dom.baseUrl };
     } finally {
       canvasBridge?.dispose();
-      dom.close();
+      dom?.close();
     }
   });
 }

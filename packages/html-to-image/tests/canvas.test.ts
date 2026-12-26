@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  CanvasImageData,
   CanvasPath2D,
   createCanvas,
   loadHtmlToImageModule,
@@ -183,5 +184,90 @@ describe("2D Canvas API (WASM Skia)", () => {
 
     canvas.dispose();
     expect(() => canvas.width).toThrow();
+  });
+
+  it("preserves current path when filling or clipping with CanvasPath2D", () => {
+    const canvas = createCanvas(mod, 40, 40);
+    const ctx = canvas.getContext("2d");
+
+    ctx.beginPath();
+    ctx.rect(20, 0, 20, 40);
+
+    const other = new CanvasPath2D("M 0 0 H 10 V 10 H 0 Z");
+    ctx.fillStyle = "#ff0000";
+    ctx.fill(other);
+
+    // Current path (20..40, 0..40) must still be intact
+    ctx.fillStyle = "#00ff00";
+    ctx.fill();
+
+    expect(Array.from(ctx.getImageData(5, 5, 1, 1).data)).toEqual([
+      255, 0, 0, 255,
+    ]);
+    expect(Array.from(ctx.getImageData(30, 20, 1, 1).data)).toEqual([
+      0, 255, 0, 255,
+    ]);
+    // (5, 25) is outside both paths
+    expect(Array.from(ctx.getImageData(5, 25, 1, 1).data)).toEqual([
+      0, 0, 0, 0,
+    ]);
+
+    canvas.dispose();
+  });
+
+  it("handles empty gradients, setLineDash validation, zero-size drawImage, and CanvasImageData validation", () => {
+    const canvas = createCanvas(mod, 20, 20);
+    const ctx = canvas.getContext("2d");
+
+    // Empty gradient should not reuse previous fillStyle
+    ctx.fillStyle = "#ff0000";
+    const emptyGrad = ctx.createLinearGradient(0, 0, 20, 0);
+    ctx.fillStyle = emptyGrad;
+    ctx.fillRect(0, 0, 20, 20);
+    expect(Array.from(ctx.getImageData(10, 10, 1, 1).data)).toEqual([
+      0, 0, 0, 0,
+    ]);
+
+    // setLineDash: odd length duplicates, negative/NaN ignores entire array
+    ctx.setLineDash([4]);
+    expect(ctx.getLineDash()).toEqual([4, 4]);
+    ctx.setLineDash([2, -1]);
+    expect(ctx.getLineDash()).toEqual([4, 4]);
+    ctx.setLineDash([2, Number.NaN]);
+    expect(ctx.getLineDash()).toEqual([4, 4]);
+
+    // drawImage with 0 width/height must be a no-op
+    const src = createCanvas(mod, 10, 10);
+    const sctx = src.getContext("2d");
+    sctx.fillStyle = "#ff0000";
+    sctx.fillRect(0, 0, 5, 10);
+    sctx.fillStyle = "#0000ff";
+    sctx.fillRect(5, 0, 5, 10);
+    ctx.drawImage(src, 0, 0, 0, 0);
+    expect(Array.from(ctx.getImageData(2, 2, 1, 1).data)).toEqual([0, 0, 0, 0]);
+
+    // drawImage with negative dw flips horizontally
+    ctx.drawImage(src, 10, 0, -10, 10);
+    expect(Array.from(ctx.getImageData(2, 5, 1, 1).data)).toEqual([
+      0, 0, 255, 255,
+    ]);
+    expect(Array.from(ctx.getImageData(8, 5, 1, 1).data)).toEqual([
+      255, 0, 0, 255,
+    ]);
+
+    // canvas_get_image_data returns independent Uint8Array copies (no shared static buffer clobber)
+    const raw1 = mod.canvas_get_image_data!(canvas._inst, 2, 5, 1, 1)!;
+    const raw2 = mod.canvas_get_image_data!(canvas._inst, 8, 5, 1, 1)!;
+    expect(Array.from(raw1)).toEqual([0, 0, 255, 255]);
+    expect(Array.from(raw2)).toEqual([255, 0, 0, 255]);
+
+    // CanvasImageData validation
+    expect(() => new CanvasImageData(0, 10)).toThrow(RangeError);
+    expect(() => new CanvasImageData(new Uint8ClampedArray(10), 2)).toThrow(
+      RangeError,
+    );
+
+    src.dispose();
+    canvas.dispose();
   });
 });

@@ -22,8 +22,6 @@ static std::vector<double> val_to_double_vector(val data) {
     return vec;
 }
 
-static std::vector<uint8_t> g_last_image_data;
-
 }  // namespace
 
 bool canvas_resize_val(CanvasInstance* inst, int width, int height) {
@@ -72,8 +70,9 @@ bool canvas_draw_canvas_val(CanvasInstance* inst, CanvasInstance* src, double sx
 
 val canvas_get_image_data_val(CanvasInstance* inst, int x, int y, int width, int height) {
     if (!inst) return val::null();
-    if (!inst->get_image_data(x, y, width, height, g_last_image_data)) return val::null();
-    return val(typed_memory_view(g_last_image_data.size(), g_last_image_data.data()));
+    std::vector<uint8_t> rgba;
+    if (!inst->get_image_data(x, y, width, height, rgba)) return val::null();
+    return val::global("Uint8Array").new_(val(typed_memory_view(rgba.size(), rgba.data())));
 }
 
 bool canvas_put_image_data_val(CanvasInstance* inst, val rgba_data, int x, int y, int width,

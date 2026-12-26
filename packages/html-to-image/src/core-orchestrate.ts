@@ -48,6 +48,9 @@ import type {
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+type EngineLogHandler = (level: number, message: string) => void;
+const moduleLogHandlers = new WeakMap<HtmlToImageModule, Set<EngineLogHandler>>();
+
 export { DEFAULT_USER_AGENT };
 
 /** Binding names reported by {@link requireBindingError}. */
@@ -142,6 +145,7 @@ export interface Orchestration {
   addTime: (name: string, ms: number) => void;
   checkTimeout: () => void;
   deliverReport: () => void;
+  dispose: () => void;
   resolveCtx: ResolveContext;
 }
 
@@ -337,17 +341,38 @@ export function createOrchestration(
   }
   // What the engine logs (`[CODE] detail`, see src/cpp/utils/logging.h) reaches the `onLog` hook, and, when a
   // report is asked for, becomes a warning or an error in it. The engine calls `Module.onLog`.
-  (module as unknown as { onLog?: (level: number, message: string) => void }).onLog =
-    logLevel !== LogLevel.None
-      ? (level, message) => {
-          emitLog(level as LogLevel, message);
-          if (diag && level <= LogLevel.Warning) {
-            (level === LogLevel.Error ? diag.errors : diag.warnings).push(
-              parseCppLogToDiagnostic(message, "ENGINE_LOG"),
-            );
-          }
-        }
-      : undefined;
+  // Use a per-module handler set so concurrent renders do not clobber each other's `onLog` hook.
+  let logHandler: EngineLogHandler | undefined;
+  if (logLevel !== LogLevel.None) {
+    logHandler = (level, message) => {
+      emitLog(level as LogLevel, message);
+      if (diag && level <= LogLevel.Warning) {
+        (level === LogLevel.Error ? diag.errors : diag.warnings).push(
+          parseCppLogToDiagnostic(message, "ENGINE_LOG"),
+        );
+      }
+    };
+    let set = moduleLogHandlers.get(module);
+    if (!set) {
+      set = new Set();
+      moduleLogHandlers.set(module, set);
+    }
+    set.add(logHandler);
+    (module as unknown as { onLog?: EngineLogHandler }).onLog = (level, message) => {
+      for (const h of set!) h(level, message);
+    };
+  }
+  const dispose = (): void => {
+    if (!logHandler) return;
+    const set = moduleLogHandlers.get(module);
+    if (set) {
+      set.delete(logHandler);
+      if (set.size === 0) {
+        (module as unknown as { onLog?: EngineLogHandler }).onLog = undefined;
+      }
+    }
+    logHandler = undefined;
+  };
 
   return {
     format: format as OutputFormat,
@@ -409,6 +434,7 @@ export function createOrchestration(
     addTime,
     checkTimeout,
     deliverReport,
+    dispose,
     resolveCtx,
   };
 }
