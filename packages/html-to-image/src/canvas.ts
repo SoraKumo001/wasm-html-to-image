@@ -49,12 +49,53 @@ const enum Op {
   SetFilter = 44,
   SetImageSmoothing = 45,
   AddSvgPath = 46,
+  SetFont = 47,
+  SetTextAlign = 48,
+  SetTextBaseline = 49,
+  SetDirection = 50,
+  FillText = 51,
+  StrokeText = 52,
+  Reset = 53,
 }
 
 export type CanvasLineCap = "butt" | "round" | "square";
 export type CanvasLineJoin = "miter" | "round" | "bevel";
 export type CanvasFillRule = "nonzero" | "evenodd";
 export type ImageSmoothingQuality = "low" | "medium" | "high";
+export type CanvasTextAlign = "start" | "end" | "left" | "right" | "center";
+export type CanvasTextBaseline =
+  | "top"
+  | "hanging"
+  | "middle"
+  | "alphabetic"
+  | "ideographic"
+  | "bottom";
+export type CanvasDirection = "ltr" | "rtl" | "inherit";
+export type CanvasPatternRepetition =
+  | "repeat"
+  | "repeat-x"
+  | "repeat-y"
+  | "no-repeat"
+  | "";
+
+export interface CanvasTextMetrics {
+  readonly width: number;
+  readonly actualBoundingBoxLeft: number;
+  readonly actualBoundingBoxRight: number;
+  readonly actualBoundingBoxAscent: number;
+  readonly actualBoundingBoxDescent: number;
+  readonly fontBoundingBoxAscent: number;
+  readonly fontBoundingBoxDescent: number;
+}
+
+export interface CanvasMatrix2D {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
 export type GlobalCompositeOperation =
   | "source-over"
   | "source-in"
@@ -147,6 +188,46 @@ export class CanvasGradient {
       );
     }
     this._stops.push({ offset, color: String(color) });
+  }
+}
+
+export class CanvasPattern {
+  /** @internal */
+  readonly _source: Uint8Array | ArrayBuffer | Canvas;
+  /** @internal */
+  readonly _repeatMode: number;
+  /** @internal */
+  _matrix: number[] | null = null;
+
+  /** @internal */
+  constructor(
+    source: Uint8Array | ArrayBuffer | Canvas,
+    repetition: CanvasPatternRepetition,
+  ) {
+    this._source = source;
+    this._repeatMode =
+      repetition === "repeat-x"
+        ? 1
+        : repetition === "repeat-y"
+          ? 2
+          : repetition === "no-repeat"
+            ? 3
+            : 0;
+  }
+
+  setTransform(matrix?: Partial<CanvasMatrix2D>): void {
+    if (!matrix) {
+      this._matrix = null;
+      return;
+    }
+    this._matrix = [
+      matrix.a ?? 1,
+      matrix.b ?? 0,
+      matrix.c ?? 0,
+      matrix.d ?? 1,
+      matrix.e ?? 0,
+      matrix.f ?? 0,
+    ];
   }
 }
 
@@ -279,8 +360,8 @@ function normalizeRadii(radii: number | number[]): number[] {
 }
 
 interface StateSnapshot {
-  fillStyle: string | CanvasGradient;
-  strokeStyle: string | CanvasGradient;
+  fillStyle: string | CanvasGradient | CanvasPattern;
+  strokeStyle: string | CanvasGradient | CanvasPattern;
   lineWidth: number;
   lineCap: CanvasLineCap;
   lineJoin: CanvasLineJoin;
@@ -296,6 +377,10 @@ interface StateSnapshot {
   filter: string;
   imageSmoothingEnabled: boolean;
   imageSmoothingQuality: ImageSmoothingQuality;
+  font: string;
+  textAlign: CanvasTextAlign;
+  textBaseline: CanvasTextBaseline;
+  direction: CanvasDirection;
 }
 
 const DEFAULT_STATE: StateSnapshot = {
@@ -316,6 +401,10 @@ const DEFAULT_STATE: StateSnapshot = {
   filter: "none",
   imageSmoothingEnabled: true,
   imageSmoothingQuality: "medium",
+  font: "10px sans-serif",
+  textAlign: "start",
+  textBaseline: "alphabetic",
+  direction: "ltr",
 };
 
 export type CanvasImageSource =
@@ -430,26 +519,61 @@ export class CanvasRenderingContext2D {
     this.push(op, numArgs, strArgs);
   }
 
+  private applyPattern(isStroke: boolean, p: CanvasPattern): void {
+    this._flush();
+    if (p._source instanceof Canvas) {
+      p._source._flush();
+      this.mod.canvas_set_pattern_canvas?.(
+        this.inst,
+        isStroke,
+        p._source._inst,
+        p._repeatMode,
+        p._matrix,
+      );
+    } else {
+      this.mod.canvas_set_pattern_bytes?.(
+        this.inst,
+        isStroke,
+        p._source,
+        p._repeatMode,
+        p._matrix,
+      );
+    }
+  }
+
+  private syncPaintStyle(isStroke: boolean): void {
+    const style = isStroke ? this.state.strokeStyle : this.state.fillStyle;
+    if (style instanceof CanvasGradient) {
+      this.pushGradient(isStroke, style);
+    } else if (style instanceof CanvasPattern) {
+      this.applyPattern(isStroke, style);
+    }
+  }
+
   // --- Style & state properties ---
-  get fillStyle(): string | CanvasGradient {
+  get fillStyle(): string | CanvasGradient | CanvasPattern {
     return this.state.fillStyle;
   }
-  set fillStyle(v: string | CanvasGradient) {
+  set fillStyle(v: string | CanvasGradient | CanvasPattern) {
     this.state.fillStyle = v;
     if (v instanceof CanvasGradient) {
       this.pushGradient(false, v);
+    } else if (v instanceof CanvasPattern) {
+      this.applyPattern(false, v);
     } else {
       this.push(Op.SetFillColor, undefined, [String(v)]);
     }
   }
 
-  get strokeStyle(): string | CanvasGradient {
+  get strokeStyle(): string | CanvasGradient | CanvasPattern {
     return this.state.strokeStyle;
   }
-  set strokeStyle(v: string | CanvasGradient) {
+  set strokeStyle(v: string | CanvasGradient | CanvasPattern) {
     this.state.strokeStyle = v;
     if (v instanceof CanvasGradient) {
       this.pushGradient(true, v);
+    } else if (v instanceof CanvasPattern) {
+      this.applyPattern(true, v);
     } else {
       this.push(Op.SetStrokeColor, undefined, [String(v)]);
     }
@@ -615,6 +739,100 @@ export class CanvasRenderingContext2D {
     ]);
   }
 
+  // --- Text properties & methods ---
+  get font(): string {
+    return this.state.font;
+  }
+  set font(v: string) {
+    this.state.font = String(v);
+    this.push(Op.SetFont, undefined, [this.state.font]);
+  }
+
+  get textAlign(): CanvasTextAlign {
+    return this.state.textAlign;
+  }
+  set textAlign(v: CanvasTextAlign) {
+    const code =
+      v === "start"
+        ? 0
+        : v === "end"
+          ? 1
+          : v === "left"
+            ? 2
+            : v === "right"
+              ? 3
+              : v === "center"
+                ? 4
+                : -1;
+    if (code >= 0) {
+      this.state.textAlign = v;
+      this.push(Op.SetTextAlign, [code]);
+    }
+  }
+
+  get textBaseline(): CanvasTextBaseline {
+    return this.state.textBaseline;
+  }
+  set textBaseline(v: CanvasTextBaseline) {
+    const code =
+      v === "alphabetic"
+        ? 0
+        : v === "top"
+          ? 1
+          : v === "hanging"
+            ? 2
+            : v === "middle"
+              ? 3
+              : v === "ideographic"
+                ? 4
+                : v === "bottom"
+                  ? 5
+                  : -1;
+    if (code >= 0) {
+      this.state.textBaseline = v;
+      this.push(Op.SetTextBaseline, [code]);
+    }
+  }
+
+  get direction(): CanvasDirection {
+    return this.state.direction;
+  }
+  set direction(v: CanvasDirection) {
+    if (v === "ltr" || v === "rtl" || v === "inherit") {
+      this.state.direction = v;
+      this.push(Op.SetDirection, [v === "rtl" ? 1 : 0]);
+    }
+  }
+
+  fillText(text: string, x: number, y: number, maxWidth?: number): void {
+    this.syncPaintStyle(false);
+    const mw = maxWidth !== undefined ? maxWidth : -1;
+    this.push(Op.FillText, [x, y, mw], [String(text)]);
+  }
+
+  strokeText(text: string, x: number, y: number, maxWidth?: number): void {
+    this.syncPaintStyle(true);
+    const mw = maxWidth !== undefined ? maxWidth : -1;
+    this.push(Op.StrokeText, [x, y, mw], [String(text)]);
+  }
+
+  measureText(text: string): CanvasTextMetrics {
+    this._flush();
+    const res = this.mod.canvas_measure_text?.(this.inst, String(text));
+    if (!res) {
+      return {
+        width: 0,
+        actualBoundingBoxLeft: 0,
+        actualBoundingBoxRight: 0,
+        actualBoundingBoxAscent: 0,
+        actualBoundingBoxDescent: 0,
+        fontBoundingBoxAscent: 0,
+        fontBoundingBoxDescent: 0,
+      };
+    }
+    return res;
+  }
+
   // --- State stack & transforms ---
   save(): void {
     this.stack.push({
@@ -660,8 +878,29 @@ export class CanvasRenderingContext2D {
   resetTransform(): void {
     this.push(Op.ResetTransform);
   }
+  getTransform(): CanvasMatrix2D {
+    this._flush();
+    const m = this.mod.canvas_get_transform?.(this.inst) ?? [1, 0, 0, 1, 0, 0];
+    return {
+      a: m[0] ?? 1,
+      b: m[1] ?? 0,
+      c: m[2] ?? 0,
+      d: m[3] ?? 1,
+      e: m[4] ?? 0,
+      f: m[5] ?? 0,
+    };
+  }
+  reset(): void {
+    this.ops.length = 0;
+    this.args.length = 0;
+    this.strings.length = 0;
+    this.currentPath.length = 0;
+    this.state = { ...DEFAULT_STATE, lineDash: [] };
+    this.stack.length = 0;
+    this.push(Op.Reset);
+  }
 
-  // --- Gradients ---
+  // --- Gradients & Patterns ---
   createLinearGradient(
     x0: number,
     y0: number,
@@ -687,18 +926,38 @@ export class CanvasRenderingContext2D {
   ): CanvasGradient {
     return new CanvasGradient("conic", [startAngle, x, y]);
   }
+  createPattern(
+    image: CanvasImageSource,
+    repetition: CanvasPatternRepetition | null = "repeat",
+  ): CanvasPattern | null {
+    const rep = (repetition || "repeat") as CanvasPatternRepetition;
+    if (image instanceof Canvas) {
+      return new CanvasPattern(image, rep);
+    }
+    if (
+      image &&
+      typeof image === "object" &&
+      "_backingCanvas" in image &&
+      (image as { _backingCanvas?: unknown })._backingCanvas instanceof Canvas
+    ) {
+      return new CanvasPattern(
+        (image as { _backingCanvas: Canvas })._backingCanvas,
+        rep,
+      );
+    }
+    if (image instanceof Uint8Array || image instanceof ArrayBuffer) {
+      return new CanvasPattern(image, rep);
+    }
+    return null;
+  }
 
   // --- Rectangles ---
   fillRect(x: number, y: number, w: number, h: number): void {
-    if (this.state.fillStyle instanceof CanvasGradient) {
-      this.pushGradient(false, this.state.fillStyle);
-    }
+    this.syncPaintStyle(false);
     this.push(Op.FillRect, [x, y, w, h]);
   }
   strokeRect(x: number, y: number, w: number, h: number): void {
-    if (this.state.strokeStyle instanceof CanvasGradient) {
-      this.pushGradient(true, this.state.strokeStyle);
-    }
+    this.syncPaintStyle(true);
     this.push(Op.StrokeRect, [x, y, w, h]);
   }
   clearRect(x: number, y: number, w: number, h: number): void {
@@ -808,9 +1067,7 @@ export class CanvasRenderingContext2D {
     pathOrRule?: CanvasPath2D | CanvasFillRule,
     maybeRule?: CanvasFillRule,
   ): void {
-    if (this.state.fillStyle instanceof CanvasGradient) {
-      this.pushGradient(false, this.state.fillStyle);
-    }
+    this.syncPaintStyle(false);
     let rule: CanvasFillRule = "nonzero";
     const isExternalPath = pathOrRule instanceof CanvasPath2D;
     if (isExternalPath) {
@@ -826,9 +1083,7 @@ export class CanvasRenderingContext2D {
   }
 
   stroke(path?: CanvasPath2D): void {
-    if (this.state.strokeStyle instanceof CanvasGradient) {
-      this.pushGradient(true, this.state.strokeStyle);
-    }
+    this.syncPaintStyle(true);
     const isExternalPath = path instanceof CanvasPath2D;
     if (isExternalPath) {
       this.replayCmds(path._cmds);
@@ -857,6 +1112,52 @@ export class CanvasRenderingContext2D {
     if (isExternalPath) {
       this.replayCmds(this.currentPath);
     }
+  }
+
+  isPointInPath(x: number, y: number, fillRule?: CanvasFillRule): boolean;
+  isPointInPath(
+    path: CanvasPath2D,
+    x: number,
+    y: number,
+    fillRule?: CanvasFillRule,
+  ): boolean;
+  isPointInPath(
+    a: CanvasPath2D | number,
+    b: number,
+    c?: number | CanvasFillRule,
+    d?: CanvasFillRule,
+  ): boolean {
+    if (a instanceof CanvasPath2D) {
+      const x = b;
+      const y = c as number;
+      const rule = d === "evenodd" ? 1 : 0;
+      this.replayCmds(a._cmds);
+      this._flush();
+      const hit = Boolean(
+        this.mod.canvas_is_point_in_path?.(this.inst, x, y, rule),
+      );
+      this.replayCmds(this.currentPath);
+      return hit;
+    }
+    const rule = c === "evenodd" ? 1 : 0;
+    this._flush();
+    return Boolean(this.mod.canvas_is_point_in_path?.(this.inst, a, b, rule));
+  }
+
+  isPointInStroke(x: number, y: number): boolean;
+  isPointInStroke(path: CanvasPath2D, x: number, y: number): boolean;
+  isPointInStroke(a: CanvasPath2D | number, b: number, c?: number): boolean {
+    if (a instanceof CanvasPath2D) {
+      this.replayCmds(a._cmds);
+      this._flush();
+      const hit = Boolean(
+        this.mod.canvas_is_point_in_stroke?.(this.inst, b, c as number),
+      );
+      this.replayCmds(this.currentPath);
+      return hit;
+    }
+    this._flush();
+    return Boolean(this.mod.canvas_is_point_in_stroke?.(this.inst, a, b));
   }
 
   // --- Images & Pixel Data ---
@@ -1007,8 +1308,37 @@ export class CanvasRenderingContext2D {
     return new CanvasImageData(new Uint8ClampedArray(view), sw, sh);
   }
 
-  putImageData(imagedata: CanvasImageData, dx: number, dy: number): void {
+  putImageData(
+    imagedata: CanvasImageData,
+    dx: number,
+    dy: number,
+    dirtyX?: number,
+    dirtyY?: number,
+    dirtyWidth?: number,
+    dirtyHeight?: number,
+  ): void {
     this._flush();
+    if (
+      dirtyX !== undefined &&
+      dirtyY !== undefined &&
+      dirtyWidth !== undefined &&
+      dirtyHeight !== undefined &&
+      typeof this.mod.canvas_put_image_data_dirty === "function"
+    ) {
+      this.mod.canvas_put_image_data_dirty(
+        this.inst,
+        imagedata.data,
+        dx,
+        dy,
+        imagedata.width,
+        imagedata.height,
+        dirtyX,
+        dirtyY,
+        dirtyWidth,
+        dirtyHeight,
+      );
+      return;
+    }
     this.mod.canvas_put_image_data!(
       this.inst,
       imagedata.data,
@@ -1137,9 +1467,32 @@ export class Canvas {
     return `data:${outMime};base64,${uint8ToBase64(bytes)}`;
   }
 
+  loadFont(name: string, data: Uint8Array | ArrayBuffer): boolean {
+    this.ensureAlive();
+    return Boolean(this.mod.canvas_load_font?.(this._inst, name, data));
+  }
+
   toConverter(converterInst: WasmInstancePtr): boolean {
     this._flush();
     return Boolean(this.mod.canvas_to_converter!(this._inst, converterInst));
+  }
+
+  appendToConverter(converterInst: WasmInstancePtr, delayMs = 100): boolean {
+    this._flush();
+    return Boolean(
+      this.mod.canvas_append_to_converter?.(
+        this._inst,
+        converterInst,
+        Math.max(0, Math.round(delayMs)),
+      ),
+    );
+  }
+
+  toSatoruImage(satoruInst: WasmInstancePtr, name: string): boolean {
+    this._flush();
+    return Boolean(
+      this.mod.canvas_to_satoru_image?.(this._inst, satoruInst, name),
+    );
   }
 
   dispose(): void {
@@ -1153,10 +1506,94 @@ export class Canvas {
   }
 }
 
+export interface CanvasAnimationEncodeOptions {
+  format?: "webp" | "gif" | "png";
+  quality?: number;
+  speed?: number;
+  /** Number of animation loops (`0` = infinite, default `0`). */
+  loop?: number;
+}
+
+export class CanvasAnimationEncoder {
+  private readonly mod: HtmlToImageModule;
+  private readonly converterInst: WasmInstancePtr;
+  private frameCount = 0;
+  private disposed = false;
+
+  constructor(module: HtmlToImageModule) {
+    if (typeof module.canvas_append_to_converter !== "function") {
+      throw new Error(
+        "This build of wasm-html-to-image does not include canvas_append_to_converter; rebuild the wasm module.",
+      );
+    }
+    this.mod = module;
+    this.converterInst = module.converter_create_instance();
+  }
+
+  private ensureAlive(): void {
+    if (this.disposed) {
+      throw new Error("CanvasAnimationEncoder has already been disposed.");
+    }
+  }
+
+  addFrame(canvas: Canvas, delayMs = 100): this {
+    this.ensureAlive();
+    if (!canvas.appendToConverter(this.converterInst, delayMs)) {
+      throw new Error("Failed to append canvas frame to animation encoder.");
+    }
+    this.frameCount++;
+    return this;
+  }
+
+  get frames(): number {
+    return this.frameCount;
+  }
+
+  encode(options: CanvasAnimationEncodeOptions = {}): Uint8Array {
+    this.ensureAlive();
+    if (this.frameCount === 0) {
+      throw new Error("CanvasAnimationEncoder: no frames have been added.");
+    }
+    const format = options.format ?? "webp";
+    const formatInt = FORMAT_INT[format];
+    const quality = options.quality ?? 85;
+    const speed = options.speed ?? 6;
+    const loop = Math.max(0, Math.trunc(options.loop ?? 0));
+    const out = this.mod.converter_encode!(
+      this.converterInst,
+      formatInt,
+      quality,
+      speed,
+      true,
+      loop,
+    ) as Uint8Array | null | undefined;
+    if (!out) {
+      throw new Error(`Failed to encode animated ${format}.`);
+    }
+    return new Uint8Array(out);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.mod.converter_destroy_instance(this.converterInst);
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+}
+
 export function createCanvas(
   module: HtmlToImageModule,
   width = 300,
   height = 150,
 ): Canvas {
   return new Canvas(module, width, height);
+}
+
+export function createCanvasAnimation(
+  module: HtmlToImageModule,
+): CanvasAnimationEncoder {
+  return new CanvasAnimationEncoder(module);
 }

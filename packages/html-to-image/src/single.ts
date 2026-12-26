@@ -54,16 +54,26 @@ export type { HtmlToImageModule } from "./loader.js";
 export { dropCachedModule, loadHtmlToImageModule } from "./loader.js";
 export {
   Canvas,
+  CanvasAnimationEncoder,
   CanvasGradient,
   CanvasImageData,
   CanvasPath2D,
+  CanvasPattern,
   CanvasRenderingContext2D,
   createCanvas,
+  createCanvasAnimation,
+  type CanvasAnimationEncodeOptions,
+  type CanvasDirection,
   type CanvasEncodeOptions,
   type CanvasFillRule,
   type CanvasImageSource,
   type CanvasLineCap,
   type CanvasLineJoin,
+  type CanvasMatrix2D,
+  type CanvasPatternRepetition,
+  type CanvasTextAlign,
+  type CanvasTextBaseline,
+  type CanvasTextMetrics,
   type GlobalCompositeOperation,
   type ImageSmoothingQuality,
 } from "./canvas.js";
@@ -92,9 +102,17 @@ export async function render(
   options: HtmlToImageOptions,
 ): Promise<RenderResult<Uint8Array | string>> {
   const module = await getDefaultModule();
+  let zeroCopyBridge: { dispose(): void } | undefined;
   try {
-    return await htmlToImage(module, await applyJavaScript(options, { canvasModule: module }));
+    const prepared = await applyJavaScript(options, {
+      canvasModule: module,
+      onZeroCopyCanvasBridge(bridge) {
+        zeroCopyBridge = bridge;
+      },
+    });
+    return await htmlToImage(module, prepared);
   } finally {
+    zeroCopyBridge?.dispose();
     if (noteModuleRender(module)) dropCachedModule();
   }
 }

@@ -322,15 +322,21 @@ void SatoruContext::loadImageFromPixels(const char *name, int width, int height,
     SkPixmap pixmap(img_info, pixels, width * 4);
     auto image = SkImages::RasterFromPixmapCopy(pixmap);
     if (image) {
-        image_info info;
-        info.data_url = original_url ? original_url : "";
-        info.width = width;
-        info.height = height;
-        info.skImage = image;
-        putImageCache(name ? name : "", std::move(info));
-        m_imageVersion++;
-        needsRelayout = true;
+        loadImageFromSkImage(name, std::move(image), original_url);
     }
+}
+
+void SatoruContext::loadImageFromSkImage(const char *name, sk_sp<SkImage> image,
+                                         const char *original_url) {
+    if (!image) return;
+    image_info info;
+    info.data_url = original_url ? original_url : "";
+    info.width = image->width();
+    info.height = image->height();
+    info.skImage = std::move(image);
+    putImageCache(name ? name : "", std::move(info));
+    m_imageVersion++;
+    needsRelayout = true;
 }
 
 sk_sp<SkTypeface> SatoruContext::get_typeface(const std::string &family, int weight,

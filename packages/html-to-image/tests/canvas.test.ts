@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   CanvasImageData,
   CanvasPath2D,
   createCanvas,
+  createCanvasAnimation,
   loadHtmlToImageModule,
   type HtmlToImageModule,
 } from "../src/index.js";
@@ -269,5 +272,121 @@ describe("2D Canvas API (WASM Skia)", () => {
 
     src.dispose();
     canvas.dispose();
+  });
+
+  it("supports loadFont, fillText, strokeText, and measureText", () => {
+    const req = createRequire(import.meta.url);
+    const fontPath = req.resolve("katex/dist/fonts/KaTeX_Main-Regular.ttf");
+    const fontBytes = new Uint8Array(readFileSync(fontPath));
+
+    const canvas = createCanvas(mod, 160, 60);
+    expect(canvas.loadFont("KaTeX_Main", fontBytes)).toBe(true);
+    const ctx = canvas.getContext("2d");
+
+    ctx.font = "28px KaTeX_Main";
+    const metrics = ctx.measureText("Hello");
+    expect(metrics.width).toBeGreaterThan(20);
+    expect(metrics.fontBoundingBoxAscent).toBeGreaterThan(0);
+
+    ctx.fillStyle = "#ff0000";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Hello", 80, 30);
+
+    const img = ctx.getImageData(0, 0, 160, 60);
+    let redPixels = 0;
+    for (let i = 0; i < img.data.length; i += 4) {
+      if (img.data[i] > 200 && img.data[i + 3] > 100) redPixels++;
+    }
+    expect(redPixels).toBeGreaterThan(50);
+
+    canvas.dispose();
+  });
+
+  it("supports createPattern, getTransform, isPointInPath/Stroke, reset, and putImageData dirty rect", () => {
+    // 2x2 tile: top-left red, others blue
+    const tile = createCanvas(mod, 2, 2);
+    const tctx = tile.getContext("2d");
+    tctx.fillStyle = "#0000ff";
+    tctx.fillRect(0, 0, 2, 2);
+    tctx.fillStyle = "#ff0000";
+    tctx.fillRect(0, 0, 1, 1);
+
+    const canvas = createCanvas(mod, 20, 20);
+    const ctx = canvas.getContext("2d");
+    const pat = ctx.createPattern(tile, "repeat");
+    expect(pat).not.toBeNull();
+    ctx.fillStyle = pat!;
+    ctx.fillRect(0, 0, 20, 20);
+
+    // Repeating every 2px: (0,0) and (4,6) should be red; (1,0) should be blue
+    expect(Array.from(ctx.getImageData(4, 6, 1, 1).data)).toEqual([
+      255, 0, 0, 255,
+    ]);
+    expect(Array.from(ctx.getImageData(5, 6, 1, 1).data)).toEqual([
+      0, 0, 255, 255,
+    ]);
+
+    // getTransform + isPointInPath + isPointInStroke
+    ctx.translate(10, 5);
+    ctx.scale(2, 2);
+    expect(ctx.getTransform()).toEqual({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 5 });
+
+    ctx.beginPath();
+    ctx.rect(0, 0, 4, 4); // maps to device (10..18, 5..13)
+    expect(ctx.isPointInPath(14, 9)).toBe(true);
+    expect(ctx.isPointInPath(2, 2)).toBe(false);
+
+    ctx.lineWidth = 2;
+    expect(ctx.isPointInStroke(10, 9)).toBe(true);
+    expect(ctx.isPointInStroke(14, 9)).toBe(false);
+
+    // reset clears pixels and transform
+    ctx.reset();
+    expect(ctx.getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    expect(Array.from(ctx.getImageData(4, 6, 1, 1).data)).toEqual([0, 0, 0, 0]);
+
+    // putImageData with dirty rect (only bottom-right 2x2 of 4x4 green patch)
+    const patch = ctx.createImageData(4, 4);
+    for (let i = 0; i < patch.data.length; i += 4) {
+      patch.data[i] = 0;
+      patch.data[i + 1] = 255;
+      patch.data[i + 2] = 0;
+      patch.data[i + 3] = 255;
+    }
+    ctx.putImageData(patch, 2, 2, 2, 2, 2, 2);
+    expect(Array.from(ctx.getImageData(2, 2, 1, 1).data)).toEqual([0, 0, 0, 0]);
+    expect(Array.from(ctx.getImageData(4, 4, 1, 1).data)).toEqual([
+      0, 255, 0, 255,
+    ]);
+
+    tile.dispose();
+    canvas.dispose();
+  });
+
+  it("encodes multi-frame CanvasAnimationEncoder to animated WebP and GIF", () => {
+    const canvas = createCanvas(mod, 16, 16);
+    const ctx = canvas.getContext("2d");
+    const anim = createCanvasAnimation(mod);
+
+    try {
+      ctx.fillStyle = "#ff0000";
+      ctx.fillRect(0, 0, 16, 16);
+      anim.addFrame(canvas, 100);
+
+      ctx.fillStyle = "#0000ff";
+      ctx.fillRect(0, 0, 16, 16);
+      anim.addFrame(canvas, 100);
+
+      expect(anim.frames).toBe(2);
+      const webp = anim.encode({ format: "webp", quality: 80 });
+      expect(String.fromCharCode(...webp.subarray(0, 4))).toBe("RIFF");
+
+      const gif = anim.encode({ format: "gif" });
+      expect(String.fromCharCode(...gif.subarray(0, 6))).toBe("GIF89a");
+    } finally {
+      anim.dispose();
+      canvas.dispose();
+    }
   });
 });

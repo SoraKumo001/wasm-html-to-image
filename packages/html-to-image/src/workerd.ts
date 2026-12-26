@@ -58,6 +58,36 @@ export type {
   WasmInstancePtr,
   CreateHtmlToImageModule,
 } from "./loader.js";
+export {
+  Canvas,
+  CanvasAnimationEncoder,
+  CanvasGradient,
+  CanvasImageData,
+  CanvasPath2D,
+  CanvasPattern,
+  CanvasRenderingContext2D,
+  createCanvas,
+  createCanvasAnimation,
+  type CanvasAnimationEncodeOptions,
+  type CanvasDirection,
+  type CanvasEncodeOptions,
+  type CanvasFillRule,
+  type CanvasImageSource,
+  type CanvasLineCap,
+  type CanvasLineJoin,
+  type CanvasMatrix2D,
+  type CanvasPatternRepetition,
+  type CanvasTextAlign,
+  type CanvasTextBaseline,
+  type CanvasTextMetrics,
+  type GlobalCompositeOperation,
+  type ImageSmoothingQuality,
+} from "./canvas.js";
+export {
+  installCanvasBridge,
+  type CanvasBridge,
+  type CanvasBridgeTarget,
+} from "./canvas-dom.js";
 
 /** Module instances keyed by WASM binary (cache owned here, loading in loader). */
 const moduleByWasm = new Map<WebAssembly.Module, Promise<HtmlToImageModule>>();

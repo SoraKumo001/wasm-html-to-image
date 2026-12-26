@@ -30,10 +30,17 @@ export {
   installCanvasBridge,
   type CanvasBridge,
   type CanvasBridgeTarget,
+  type InstallCanvasBridgeOptions,
 } from "./canvas-dom.js";
 
 export interface EdgeJavaScriptOptions extends EdgeJavaScriptEngine {
   canvasModule?: HtmlToImageModule;
+  /**
+   * Internal: when provided, keep the canvas bridge alive after `applyJavaScript` returns and
+   * serialize `<canvas>` elements as `canvas://<id>` for zero-copy handoff into `htmlToImage()`.
+   * The caller is responsible for calling `bridge.dispose()` once rendering finishes.
+   */
+  onZeroCopyCanvasBridge?: (bridge: CanvasBridge) => void;
 }
 
 /**
@@ -47,20 +54,41 @@ export function applyJavaScript<T extends HtmlToImageOptions>(options: T, engine
       return runPageScriptsQuickJS(source, option, width, engine);
     }
     const mod = engine.canvasModule ?? (await loadHtmlToImageModule());
+    const useZeroCopy =
+      typeof engine.onZeroCopyCanvasBridge === "function" &&
+      typeof mod.canvas_to_satoru_image === "function" &&
+      options.format !== "svg" &&
+      options.format !== "pdf";
     let canvasBridge: CanvasBridge | undefined;
     let dom: QuickJSDOM | undefined;
+    let transferred = false;
     try {
       dom = await createDOM(source, {
         ...(given as Record<string, unknown>),
         width,
         quickjsWasm: engine.quickjsWasm,
         async beforeStart(page) {
-          canvasBridge = await installCanvasBridge(page.dom, mod);
+          canvasBridge = await installCanvasBridge(page.dom, mod, {
+            zeroCopy: useZeroCopy,
+          });
         },
       });
-      return { html: dom.serialize(), baseUrl: dom.baseUrl };
+      const html = dom.serialize();
+      const baseUrl = dom.baseUrl;
+      if (useZeroCopy && canvasBridge) {
+        const mapped = canvasBridge.getCanvases();
+        if (Object.keys(mapped).length > 0) {
+          engine.onZeroCopyCanvasBridge!(canvasBridge);
+          transferred = true;
+          return { html, baseUrl, canvases: mapped } as unknown as {
+            html: string;
+            baseUrl: string;
+          };
+        }
+      }
+      return { html, baseUrl };
     } finally {
-      canvasBridge?.dispose();
+      if (!transferred) canvasBridge?.dispose();
       dom?.close();
     }
   });

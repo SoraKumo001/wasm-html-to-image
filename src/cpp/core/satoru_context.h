@@ -337,6 +337,8 @@ class SatoruContext {
                            const char *original_url = nullptr);
     void loadImageFromPixels(const char *name, int width, int height, const uint8_t *pixels,
                              const char *original_url = nullptr);
+    void loadImageFromSkImage(const char *name, sk_sp<SkImage> image,
+                              const char *original_url = nullptr);
 
     void clear_images() { clearImages(); }
     void clearImages() {

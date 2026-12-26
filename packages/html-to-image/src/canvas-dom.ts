@@ -4,6 +4,7 @@ import {
   CanvasGradient,
   CanvasImageData,
   CanvasPath2D,
+  CanvasPattern,
   CanvasRenderingContext2D,
 } from "./canvas.js";
 import { loadHtmlToImageModule, type HtmlToImageModule } from "./loader.js";
@@ -62,6 +63,10 @@ const ALLOWED_CTX_PROPS = new Set([
   "filter",
   "imageSmoothingEnabled",
   "imageSmoothingQuality",
+  "font",
+  "textAlign",
+  "textBaseline",
+  "direction",
 ]);
 
 const ALLOWED_CTX_METHODS = new Set([
@@ -74,6 +79,7 @@ const ALLOWED_CTX_METHODS = new Set([
   "transform",
   "setTransform",
   "resetTransform",
+  "reset",
   "fillRect",
   "strokeRect",
   "clearRect",
@@ -91,6 +97,8 @@ const ALLOWED_CTX_METHODS = new Set([
   "fill",
   "stroke",
   "clip",
+  "fillText",
+  "strokeText",
 ]);
 
 function buildPath2D(cmds: unknown[][]): CanvasPath2D {
@@ -132,6 +140,13 @@ const GUEST_CANVAS_SCRIPT = `(function () {
   function encodeStyle(v) {
     if (v && typeof v === "object" && v.__grad) {
       return { __grad: v.__grad, params: v._params, stops: v._stops };
+    }
+    if (v && typeof v === "object" && v.__pat) {
+      if (v._srcCanvas) {
+        var srcCtx = ctxMap.get(v._srcCanvas);
+        if (srcCtx) flushCtx(srcCtx);
+      }
+      return { __pat: true, cid: v._cid, dataUrl: v._dataUrl, rep: v._rep, matrix: v._matrix };
     }
     return String(v);
   }
@@ -181,7 +196,11 @@ const GUEST_CANVAS_SCRIPT = `(function () {
         shadowOffsetY: 0,
         filter: "none",
         imageSmoothingEnabled: true,
-        imageSmoothingQuality: "medium"
+        imageSmoothingQuality: "medium",
+        font: "10px sans-serif",
+        textAlign: "start",
+        textBaseline: "alphabetic",
+        direction: "ltr"
       };
     }
     var state = makeDefaultState();
@@ -233,8 +252,41 @@ const GUEST_CANVAS_SCRIPT = `(function () {
       createConicGradient: function (sa, x, y) {
         return makeGradient("conic", [sa, x, y]);
       },
+      createPattern: function (img, repetition) {
+        var rep = repetition || "repeat";
+        if (img && !img.__cid && typeof img.getContext === "function") {
+          ensureCanvasCtx(img);
+        }
+        if (img && img.__cid) {
+          return {
+            __pat: true,
+            _srcCanvas: img,
+            _cid: img.__cid,
+            _dataUrl: null,
+            _rep: rep,
+            _matrix: null,
+            setTransform: function (m) {
+              this._matrix = m ? [m.a || 1, m.b || 0, m.c || 0, m.d || 1, m.e || 0, m.f || 0] : null;
+            }
+          };
+        }
+        if (img && typeof img.src === "string" && img.src.indexOf("data:") === 0) {
+          return {
+            __pat: true,
+            _srcCanvas: null,
+            _cid: 0,
+            _dataUrl: img.src,
+            _rep: rep,
+            _matrix: null,
+            setTransform: function (m) {
+              this._matrix = m ? [m.a || 1, m.b || 0, m.c || 0, m.d || 1, m.e || 0, m.f || 0] : null;
+            }
+          };
+        }
+        return null;
+      },
       fill: function (a, b) {
-        if (typeof state.fillStyle === "object" && state.fillStyle && state.fillStyle.__grad) {
+        if (typeof state.fillStyle === "object" && state.fillStyle && (state.fillStyle.__grad || state.fillStyle.__pat)) {
           this._push(["prop", "fillStyle", encodeStyle(state.fillStyle)]);
         }
         if (a && typeof a === "object" && Array.isArray(a._cmds)) {
@@ -244,7 +296,7 @@ const GUEST_CANVAS_SCRIPT = `(function () {
         }
       },
       stroke: function (a) {
-        if (typeof state.strokeStyle === "object" && state.strokeStyle && state.strokeStyle.__grad) {
+        if (typeof state.strokeStyle === "object" && state.strokeStyle && (state.strokeStyle.__grad || state.strokeStyle.__pat)) {
           this._push(["prop", "strokeStyle", encodeStyle(state.strokeStyle)]);
         }
         if (a && typeof a === "object" && Array.isArray(a._cmds)) {
@@ -261,16 +313,56 @@ const GUEST_CANVAS_SCRIPT = `(function () {
         }
       },
       fillRect: function (x, y, w, h) {
-        if (typeof state.fillStyle === "object" && state.fillStyle && state.fillStyle.__grad) {
+        if (typeof state.fillStyle === "object" && state.fillStyle && (state.fillStyle.__grad || state.fillStyle.__pat)) {
           this._push(["prop", "fillStyle", encodeStyle(state.fillStyle)]);
         }
         this._push(["fillRect", x, y, w, h]);
       },
       strokeRect: function (x, y, w, h) {
-        if (typeof state.strokeStyle === "object" && state.strokeStyle && state.strokeStyle.__grad) {
+        if (typeof state.strokeStyle === "object" && state.strokeStyle && (state.strokeStyle.__grad || state.strokeStyle.__pat)) {
           this._push(["prop", "strokeStyle", encodeStyle(state.strokeStyle)]);
         }
         this._push(["strokeRect", x, y, w, h]);
+      },
+      fillText: function (text, x, y, maxWidth) {
+        if (typeof state.fillStyle === "object" && state.fillStyle && (state.fillStyle.__grad || state.fillStyle.__pat)) {
+          this._push(["prop", "fillStyle", encodeStyle(state.fillStyle)]);
+        }
+        this._push(maxWidth !== undefined ? ["fillText", String(text), x, y, maxWidth] : ["fillText", String(text), x, y]);
+      },
+      strokeText: function (text, x, y, maxWidth) {
+        if (typeof state.strokeStyle === "object" && state.strokeStyle && (state.strokeStyle.__grad || state.strokeStyle.__pat)) {
+          this._push(["prop", "strokeStyle", encodeStyle(state.strokeStyle)]);
+        }
+        this._push(maxWidth !== undefined ? ["strokeText", String(text), x, y, maxWidth] : ["strokeText", String(text), x, y]);
+      },
+      measureText: function (text) {
+        flushCtx(this);
+        var json = callHost({ t: "measureText", id: this._id, text: String(text) });
+        return json ? JSON.parse(json) : { width: 0, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 0, actualBoundingBoxAscent: 0, actualBoundingBoxDescent: 0, fontBoundingBoxAscent: 0, fontBoundingBoxDescent: 0 };
+      },
+      getTransform: function () {
+        flushCtx(this);
+        var json = callHost({ t: "getTransform", id: this._id });
+        return json ? JSON.parse(json) : { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      },
+      isPointInPath: function (a, b, c, d) {
+        flushCtx(this);
+        if (a && typeof a === "object" && Array.isArray(a._cmds)) {
+          return callHost({ t: "isPointInPath", id: this._id, cmds: a._cmds, x: b, y: c, rule: d || "nonzero" }) === "1";
+        }
+        return callHost({ t: "isPointInPath", id: this._id, x: a, y: b, rule: c || "nonzero" }) === "1";
+      },
+      isPointInStroke: function (a, b, c) {
+        flushCtx(this);
+        if (a && typeof a === "object" && Array.isArray(a._cmds)) {
+          return callHost({ t: "isPointInStroke", id: this._id, cmds: a._cmds, x: b, y: c }) === "1";
+        }
+        return callHost({ t: "isPointInStroke", id: this._id, x: a, y: b }) === "1";
+      },
+      reset: function () {
+        this._reset();
+        this._push(["reset"]);
       },
       drawImage: function (img) {
         var rest = Array.prototype.slice.call(arguments, 1);
@@ -282,6 +374,10 @@ const GUEST_CANVAS_SCRIPT = `(function () {
           if (srcCtx) flushCtx(srcCtx);
           flushCtx(this);
           this._push(["drawImage", img.__cid].concat(rest));
+          flushCtx(this);
+        } else if (img && typeof img.src === "string" && img.src.indexOf("data:") === 0) {
+          flushCtx(this);
+          this._push(["drawImageDataUrl", img.src].concat(rest));
           flushCtx(this);
         }
       },
@@ -297,9 +393,13 @@ const GUEST_CANVAS_SCRIPT = `(function () {
         var data = b64 ? bytesFromB64(b64) : new Uint8ClampedArray(w * h * 4);
         return new g.ImageData(data, sw, sh);
       },
-      putImageData: function (imgData, dx, dy) {
+      putImageData: function (imgData, dx, dy, dirtyX, dirtyY, dirtyW, dirtyH) {
         if (!imgData || !imgData.data) return;
-        this._push(["putImageData", b64FromBytes(imgData.data), dx, dy, imgData.width, imgData.height]);
+        if (dirtyX !== undefined && dirtyY !== undefined && dirtyW !== undefined && dirtyH !== undefined) {
+          this._push(["putImageData", b64FromBytes(imgData.data), dx, dy, imgData.width, imgData.height, dirtyX, dirtyY, dirtyW, dirtyH]);
+        } else {
+          this._push(["putImageData", b64FromBytes(imgData.data), dx, dy, imgData.width, imgData.height]);
+        }
       }
     };
 
@@ -326,7 +426,8 @@ const GUEST_CANVAS_SCRIPT = `(function () {
     [
       "lineWidth", "lineCap", "lineJoin", "miterLimit", "lineDashOffset",
       "globalAlpha", "globalCompositeOperation", "shadowColor", "shadowBlur",
-      "shadowOffsetX", "shadowOffsetY", "filter", "imageSmoothingEnabled", "imageSmoothingQuality"
+      "shadowOffsetX", "shadowOffsetY", "filter", "imageSmoothingEnabled", "imageSmoothingQuality",
+      "font", "textAlign", "textBaseline", "direction"
     ].forEach(function (k) {
       Object.defineProperty(ctx, k, {
         get: function () { return state[k]; },
@@ -423,15 +524,24 @@ const GUEST_CANVAS_SCRIPT = `(function () {
       return Promise.resolve(dataUrlToBlob(url, type));
     },
     prepareSerialize: function (doc) {
+      var zeroCopy = !!g.__canvasZeroCopy;
       for (var i = 0; i < activeCanvases.length; i++) {
         var c = activeCanvases[i];
         if (!c || !doc.contains(c)) continue;
-        var url = this.toDataURL(c, "image/png");
-        if (!url) continue;
+        var ctx = ctxMap.get(c);
+        if (!ctx) continue;
+        var bgUrl;
+        if (zeroCopy) {
+          flushCtx(ctx);
+          bgUrl = "canvas://" + ctx._id;
+        } else {
+          bgUrl = this.toDataURL(c, "image/png");
+        }
+        if (!bgUrl) continue;
         if (!c.style.display) c.style.display = "inline-block";
         if (!c.style.width) c.style.width = (c.width || 300) + "px";
         if (!c.style.height) c.style.height = (c.height || 150) + "px";
-        c.style.backgroundImage = "url(" + url + ")";
+        c.style.backgroundImage = "url(" + bgUrl + ")";
         c.style.backgroundSize = "100% 100%";
         c.style.backgroundRepeat = "no-repeat";
       }
@@ -440,7 +550,18 @@ const GUEST_CANVAS_SCRIPT = `(function () {
 })();`;
 
 export interface CanvasBridge {
+  /** Return active canvases keyed by `canvas://<id>` (for zero-copy handoff to `render({ canvases })`). */
+  getCanvases(): Record<string, Canvas>;
   dispose(): void;
+}
+
+export interface InstallCanvasBridgeOptions {
+  /**
+   * When true, `dom.serialize()` emits `url(canvas://<id>)` instead of PNG base64 data URLs so
+   * `render({ canvases: bridge.getCanvases() })` can composite the bitmaps directly in Wasm without
+   * PNG encoding or decoding.
+   */
+  zeroCopy?: boolean;
 }
 
 /**
@@ -465,13 +586,20 @@ export type CanvasBridgeTarget =
 export async function installCanvasBridge(
   target: CanvasBridgeTarget = globalThis as unknown as Record<string, unknown>,
   module?: HtmlToImageModule,
+  options?: InstallCanvasBridgeOptions,
 ): Promise<CanvasBridge> {
   const mod = module ?? (await loadHtmlToImageModule());
   const canvases = new Map<
     number,
     { canvas: Canvas; ctx: CanvasRenderingContext2D }
   >();
-  const offscreenCanvases: Canvas[] = [];
+  const offscreenCanvases = new Set<Canvas>();
+  const offscreenRegistry =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry<Canvas>((c) => {
+          if (offscreenCanvases.delete(c)) c.dispose();
+        })
+      : null;
   const hostElementIds = new WeakMap<object, number>();
   let disposed = false;
 
@@ -514,7 +642,45 @@ export async function installCanvasBridge(
   const resolveStyle = (
     ctx: CanvasRenderingContext2D,
     val: unknown,
-  ): string | CanvasGradient => {
+  ): string | CanvasGradient | CanvasPattern => {
+    if (
+      val &&
+      typeof val === "object" &&
+      "__pat" in val &&
+      (val as { __pat?: boolean }).__pat
+    ) {
+      const p = val as {
+        cid?: number;
+        dataUrl?: string | null;
+        rep?: "repeat" | "repeat-x" | "repeat-y" | "no-repeat" | "";
+        matrix?: number[] | null;
+      };
+      let pat: CanvasPattern | null = null;
+      if (p.cid) {
+        const srcEntry = canvases.get(p.cid);
+        if (srcEntry) pat = ctx.createPattern(srcEntry.canvas, p.rep ?? "repeat");
+      } else if (typeof p.dataUrl === "string") {
+        const comma = p.dataUrl.indexOf(",");
+        if (comma >= 0 && /;base64/i.test(p.dataUrl.slice(0, comma))) {
+          const bytes = base64ToUint8(p.dataUrl.slice(comma + 1));
+          pat = ctx.createPattern(bytes, p.rep ?? "repeat");
+        }
+      }
+      if (pat) {
+        if (Array.isArray(p.matrix) && p.matrix.length >= 6) {
+          pat.setTransform({
+            a: p.matrix[0],
+            b: p.matrix[1],
+            c: p.matrix[2],
+            d: p.matrix[3],
+            e: p.matrix[4],
+            f: p.matrix[5],
+          });
+        }
+        return pat;
+      }
+      return "rgba(0,0,0,0)";
+    }
     if (
       val &&
       typeof val === "object" &&
@@ -611,6 +777,13 @@ export async function installCanvasBridge(
               ...op.slice(2),
             );
           }
+        } else if (name === "drawImageDataUrl") {
+          const url = String(op[1] ?? "");
+          const comma = url.indexOf(",");
+          if (comma >= 0 && /;base64/i.test(url.slice(0, comma))) {
+            const bytes = base64ToUint8(url.slice(comma + 1));
+            (ctx.drawImage as (...a: unknown[]) => void)(bytes, ...op.slice(2));
+          }
         } else if (name === "putImageData") {
           const bytes = base64ToUint8(String(op[1]));
           const w = Number(op[4]);
@@ -618,19 +791,28 @@ export async function installCanvasBridge(
           if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
             continue;
           }
-          ctx.putImageData(
-            new CanvasImageData(
-              new Uint8ClampedArray(
-                bytes.buffer,
-                bytes.byteOffset,
-                bytes.byteLength,
-              ),
-              w,
-              h,
+          const imgData = new CanvasImageData(
+            new Uint8ClampedArray(
+              bytes.buffer,
+              bytes.byteOffset,
+              bytes.byteLength,
             ),
-            Number(op[2]),
-            Number(op[3]),
+            w,
+            h,
           );
+          if (op.length >= 10) {
+            ctx.putImageData(
+              imgData,
+              Number(op[2]),
+              Number(op[3]),
+              Number(op[6]),
+              Number(op[7]),
+              Number(op[8]),
+              Number(op[9]),
+            );
+          } else {
+            ctx.putImageData(imgData, Number(op[2]), Number(op[3]));
+          }
         } else if (ALLOWED_CTX_METHODS.has(name)) {
           const fn = (ctx as unknown as Record<string, (...a: unknown[]) => void>)[
             name
@@ -660,10 +842,45 @@ export async function installCanvasBridge(
       );
     }
 
+    if (t === "measureText") {
+      return JSON.stringify(entry.ctx.measureText(String(req.text ?? "")));
+    }
+
+    if (t === "getTransform") {
+      return JSON.stringify(entry.ctx.getTransform());
+    }
+
+    if (t === "isPointInPath") {
+      const rule = req.rule === "evenodd" ? "evenodd" : "nonzero";
+      const hit = Array.isArray(req.cmds)
+        ? entry.ctx.isPointInPath(
+            buildPath2D(req.cmds as unknown[][]),
+            Number(req.x),
+            Number(req.y),
+            rule,
+          )
+        : entry.ctx.isPointInPath(Number(req.x), Number(req.y), rule);
+      return hit ? "1" : "0";
+    }
+
+    if (t === "isPointInStroke") {
+      const hit = Array.isArray(req.cmds)
+        ? entry.ctx.isPointInStroke(
+            buildPath2D(req.cmds as unknown[][]),
+            Number(req.x),
+            Number(req.y),
+          )
+        : entry.ctx.isPointInStroke(Number(req.x), Number(req.y));
+      return hit ? "1" : "0";
+    }
+
     return "";
   };
 
   bridgeWin.__canvasProvider = provider;
+  if (options?.zeroCopy) {
+    bridgeWin.__canvasZeroCopy = true;
+  }
 
   const restoreCallbacks: Array<() => void> = [];
 
@@ -847,7 +1064,8 @@ export async function installCanvasBridge(
           width > 0 ? width : 300,
           height > 0 ? height : 150,
         );
-        offscreenCanvases.push(c);
+        offscreenCanvases.add(c);
+        offscreenRegistry?.register(this, c, c);
         this._backingCanvas = c;
       }
       get width(): number {
@@ -896,6 +1114,7 @@ export async function installCanvasBridge(
       OffscreenCanvas: HostOffscreenCanvas,
       CanvasRenderingContext2D,
       CanvasGradient,
+      CanvasPattern,
     };
 
     const scopes = hostScope ? [hostScope] : [];
@@ -927,6 +1146,7 @@ export async function installCanvasBridge(
     }
     try {
       delete bridgeWin.__canvasProvider;
+      delete bridgeWin.__canvasZeroCopy;
       delete bridgeWin.__registerHostCanvas;
       delete bridgeWin.__flushGuestCanvas;
       delete bridgeWin.__discardGuestCanvas;
@@ -946,9 +1166,10 @@ export async function installCanvasBridge(
     }
     canvases.clear();
     for (const c of offscreenCanvases) {
+      offscreenRegistry?.unregister(c);
       c.dispose();
     }
-    offscreenCanvases.length = 0;
+    offscreenCanvases.clear();
   };
 
   try {
@@ -967,5 +1188,13 @@ export async function installCanvasBridge(
     throw err;
   }
 
-  return { dispose };
+  const getCanvases = (): Record<string, Canvas> => {
+    const out: Record<string, Canvas> = {};
+    for (const [id, entry] of canvases.entries()) {
+      out[`canvas://${id}`] = entry.canvas;
+    }
+    return out;
+  };
+
+  return { getCanvases, dispose };
 }

@@ -157,6 +157,16 @@ EMSCRIPTEN_BINDINGS(html_to_image) {
     function("canvas_draw_canvas", &canvas_draw_canvas_val, allow_raw_pointers());
     function("canvas_get_image_data", &canvas_get_image_data_val, allow_raw_pointers());
     function("canvas_put_image_data", &canvas_put_image_data_val, allow_raw_pointers());
+    function("canvas_put_image_data_dirty", &canvas_put_image_data_dirty_val, allow_raw_pointers());
     function("canvas_to_converter", &canvas_to_converter_val, allow_raw_pointers());
+    function("canvas_append_to_converter", &canvas_append_to_converter_val, allow_raw_pointers());
+    function("canvas_to_satoru_image", &canvas_to_satoru_image_val, allow_raw_pointers());
     function("canvas_encode", &canvas_encode_val, allow_raw_pointers());
+    function("canvas_load_font", &canvas_load_font_val, allow_raw_pointers());
+    function("canvas_measure_text", &canvas_measure_text_val, allow_raw_pointers());
+    function("canvas_set_pattern_bytes", &canvas_set_pattern_bytes_val, allow_raw_pointers());
+    function("canvas_set_pattern_canvas", &canvas_set_pattern_canvas_val, allow_raw_pointers());
+    function("canvas_get_transform", &canvas_get_transform_val, allow_raw_pointers());
+    function("canvas_is_point_in_path", &canvas_is_point_in_path_val, allow_raw_pointers());
+    function("canvas_is_point_in_stroke", &canvas_is_point_in_stroke_val, allow_raw_pointers());
 }

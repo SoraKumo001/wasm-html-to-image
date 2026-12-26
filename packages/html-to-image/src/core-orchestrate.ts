@@ -11,6 +11,7 @@
  * satoru option objects come from `./encode-args.ts` (canonical builder).
  */
 import { pdfFirstPageSize, svgRootHeight } from "./output-size.js";
+import type { Canvas } from "./canvas.js";
 import type { HtmlToImageModule } from "./loader.js";
 import { FIT_INT, FORMAT_INT, TIFF_CMYK_INT } from "./encode-args.js";
 import {
@@ -112,6 +113,7 @@ export interface Orchestration {
   textToPaths: boolean | undefined;
   css: string | undefined;
   preloadFonts: { name: string; data: Uint8Array }[] | undefined;
+  canvases: Record<string, Canvas> | undefined;
   limits: RenderLimits;
   pdfOutline: boolean | undefined;
   pdfBackground: string | undefined;
@@ -195,6 +197,7 @@ export function createOrchestration(
     textToPaths,
     css,
     fonts: preloadFonts,
+    canvases,
     limits = {},
     pdfOutline,
     pdfBackground,
@@ -405,6 +408,7 @@ export function createOrchestration(
     textToPaths,
     css,
     preloadFonts,
+    canvases,
     limits,
     pdfOutline,
     pdfBackground,
@@ -751,6 +755,11 @@ export async function tryRunHtmlInstance(
   let width = pageWidth;
   const sInst = module.satoru_create_instance();
   try {
+    if (orch.canvases) {
+      for (const [name, c] of Object.entries(orch.canvases)) {
+        c.toSatoruImage(sInst, name);
+      }
+    }
     const resolveStart = now();
     await resolveHtmlResources(
       module,

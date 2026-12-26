@@ -1,5 +1,6 @@
 import type { HtmlToImageModule } from "./loader.js";
 import type { ImageResourceRecord } from "wasm-quickjs-dom";
+import type { Canvas } from "./canvas.js";
 import { buildFullSatoruOptions } from "./encode-args.js";
 import { renderMermaidInput, type MermaidInput } from "./mermaid.js";
 import { imageBytesFromUnknown, isImageInput, sniffImageFormat } from "./input.js";
@@ -260,6 +261,12 @@ export interface HtmlToImageOptions extends RenderOptions {
   css?: string;
   /** Named fonts pre-loaded on the instance before discovery. */
   fonts?: { name: string; data: Uint8Array }[];
+  /**
+   * Pre-drawn 2D `Canvas` instances transferred directly into the renderer's image cache
+   * without PNG encoding/decoding (zero-copy SkBitmap handoff). Reference them by key in
+   * HTML/CSS, e.g. `<img src="canvas://chart">` or `background-image: url(canvas://chart)`.
+   */
+  canvases?: Record<string, Canvas>;
   /** Safety/performance limits, enforced in JS around resource resolution. */
   limits?: RenderLimits;
   /**

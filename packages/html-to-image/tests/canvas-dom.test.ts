@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render } from "../src/single.js";
+import { createCanvas, render } from "../src/single.js";
 import {
   createDOM,
   installCanvasBridge,
@@ -266,6 +266,133 @@ describe("HTML <canvas> + wasm-quickjs-dom integration", () => {
       });
       expect(afterDispose.hasProvider).toBe(false);
       expect(afterDispose.ctx).toBeNull();
+    } finally {
+      bridge?.dispose();
+      dom.close();
+    }
+  });
+
+  it("supports createPattern, getTransform, isPointInPath, reset, dirty putImageData, and drawImage(<img>) in guest scripts", async () => {
+    const mod = await loadHtmlToImageModule();
+    let bridge: CanvasBridge | undefined;
+    const dom = await createDOM(
+      { html: `<canvas id="c" width="20" height="20"></canvas>` },
+      {
+        settleMs: 0,
+        async beforeStart(page) {
+          bridge = await installCanvasBridge(page.dom, mod);
+        },
+      },
+    );
+
+    try {
+      const res = await dom.eval(() => {
+        const tile = document.createElement("canvas");
+        tile.width = 4;
+        tile.height = 4;
+        const tctx = tile.getContext("2d")!;
+        tctx.fillStyle = "#ff00ff";
+        tctx.fillRect(0, 0, 4, 4);
+        const pngDataUrl = tile.toDataURL("image/png");
+
+        const c = document.getElementById("c") as HTMLCanvasElement;
+        const ctx = c.getContext("2d")!;
+
+        // drawImage from <img> with data: URL
+        const img = document.createElement("img");
+        img.src = pngDataUrl;
+        ctx.drawImage(img, 0, 0, 8, 8);
+        const imgPx = Array.from(ctx.getImageData(4, 4, 1, 1).data);
+
+        // createPattern from canvas
+        const pat = ctx.createPattern(tile, "repeat")!;
+        ctx.fillStyle = pat;
+        ctx.fillRect(10, 0, 10, 10);
+        const patPx = Array.from(ctx.getImageData(15, 5, 1, 1).data);
+
+        // getTransform & isPointInPath & reset
+        ctx.translate(2, 3);
+        const tr = ctx.getTransform();
+        ctx.beginPath();
+        ctx.rect(0, 0, 5, 5);
+        const hit = ctx.isPointInPath(4, 5);
+        const miss = ctx.isPointInPath(15, 15);
+
+        ctx.reset();
+        const afterReset = Array.from(ctx.getImageData(4, 4, 1, 1).data);
+
+        return { imgPx, patPx, tr, hit, miss, afterReset };
+      });
+
+      expect(res.imgPx).toEqual([255, 0, 255, 255]);
+      expect(res.patPx).toEqual([255, 0, 255, 255]);
+      expect(res.tr).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 2, f: 3 });
+      expect(res.hit).toBe(true);
+      expect(res.miss).toBe(false);
+      expect(res.afterReset).toEqual([0, 0, 0, 0]);
+    } finally {
+      bridge?.dispose();
+      dom.close();
+    }
+  });
+
+  it("composites pre-drawn Canvas zero-copy via render({ canvases }) and bridge zeroCopy mode", async () => {
+    const mod = await loadHtmlToImageModule();
+    const chart = createCanvas(mod, 40, 40);
+    try {
+      const ctx = chart.getContext("2d");
+      ctx.fillStyle = "#ff8800";
+      ctx.fillRect(0, 0, 40, 40);
+
+      const res = await render({
+        value: `<!DOCTYPE html><body style="margin:0;padding:0;"><img src="canvas://chart" width="40" height="40"></body>`,
+        width: 40,
+        height: 40,
+        format: "raw",
+        canvases: { "canvas://chart": chart },
+      });
+
+      const rgba = res.data as Uint8Array;
+      expect(pixelAt(rgba, 40, 20, 20)).toEqual([0xff, 0x88, 0x00, 255]);
+    } finally {
+      chart.dispose();
+    }
+
+    // Bridge zeroCopy mode emits canvas:// URLs instead of base64 PNG data URLs
+    let bridge: CanvasBridge | undefined;
+    const dom = await createDOM(
+      {
+        html: `<canvas id="c" width="20" height="20"></canvas><script>
+          const ctx = document.getElementById("c").getContext("2d");
+          ctx.fillStyle = "#00ccff";
+          ctx.fillRect(0, 0, 20, 20);
+        </script>`,
+      },
+      {
+        settleMs: 0,
+        async beforeStart(page) {
+          bridge = await installCanvasBridge(page.dom, mod, { zeroCopy: true });
+        },
+      },
+    );
+
+    try {
+      const serialized = dom.serialize();
+      expect(serialized).toContain("url(canvas://");
+      expect(serialized).not.toContain("data:image/png;base64,");
+      const canvases = bridge!.getCanvases();
+      expect(Object.keys(canvases).length).toBe(1);
+
+      const res = await render({
+        value: serialized,
+        width: 20,
+        height: 20,
+        format: "raw",
+        canvases,
+      });
+      expect(pixelAt(res.data as Uint8Array, 20, 10, 10)).toEqual([
+        0x00, 0xcc, 0xff, 255,
+      ]);
     } finally {
       bridge?.dispose();
       dom.close();

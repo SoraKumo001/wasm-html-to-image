@@ -239,13 +239,78 @@ export interface HtmlToImageModule {
     width: number,
     height: number,
   ) => boolean;
+  canvas_put_image_data_dirty?: (
+    inst: WasmInstancePtr,
+    rgba: Uint8Array | Uint8ClampedArray,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    dirtyX: number,
+    dirtyY: number,
+    dirtyWidth: number,
+    dirtyHeight: number,
+  ) => boolean;
   canvas_to_converter?: (inst: WasmInstancePtr, dst: WasmInstancePtr) => boolean;
+  canvas_append_to_converter?: (
+    inst: WasmInstancePtr,
+    dst: WasmInstancePtr,
+    durationMs: number,
+  ) => boolean;
+  canvas_to_satoru_image?: (
+    inst: WasmInstancePtr,
+    satoruInst: WasmInstancePtr,
+    name: string,
+  ) => boolean;
   canvas_encode?: (
     inst: WasmInstancePtr,
     format: number,
     quality: number,
     speed: number,
   ) => Uint8Array | null;
+  canvas_load_font?: (
+    inst: WasmInstancePtr,
+    name: string,
+    data: Uint8Array | ArrayBuffer,
+  ) => boolean;
+  canvas_measure_text?: (
+    inst: WasmInstancePtr,
+    text: string,
+  ) => {
+    width: number;
+    actualBoundingBoxLeft: number;
+    actualBoundingBoxRight: number;
+    actualBoundingBoxAscent: number;
+    actualBoundingBoxDescent: number;
+    fontBoundingBoxAscent: number;
+    fontBoundingBoxDescent: number;
+  } | null;
+  canvas_set_pattern_bytes?: (
+    inst: WasmInstancePtr,
+    isStroke: boolean,
+    data: Uint8Array | ArrayBuffer,
+    repeatMode: number,
+    matrix?: number[] | null,
+  ) => boolean;
+  canvas_set_pattern_canvas?: (
+    inst: WasmInstancePtr,
+    isStroke: boolean,
+    src: WasmInstancePtr,
+    repeatMode: number,
+    matrix?: number[] | null,
+  ) => boolean;
+  canvas_get_transform?: (inst: WasmInstancePtr) => number[];
+  canvas_is_point_in_path?: (
+    inst: WasmInstancePtr,
+    x: number,
+    y: number,
+    fillRule: number,
+  ) => boolean;
+  canvas_is_point_in_stroke?: (
+    inst: WasmInstancePtr,
+    x: number,
+    y: number,
+  ) => boolean;
   [key: string]: unknown;
 }
 

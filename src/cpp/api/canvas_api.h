@@ -7,9 +7,11 @@
 #include <vector>
 
 #include "../bridge/bridge_types.h"
+#include "../core/font_manager.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkData.h"
+#include "include/core/SkFont.h"
 #include "include/core/SkImageFilter.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
@@ -17,6 +19,7 @@
 #include "include/core/SkShader.h"
 
 class ImageConverterInstance;
+class SatoruInstance;
 
 enum class CanvasOp : uint8_t {
     Save = 1,
@@ -65,6 +68,13 @@ enum class CanvasOp : uint8_t {
     SetFilter = 44,
     SetImageSmoothing = 45,
     AddSvgPath = 46,
+    SetFont = 47,
+    SetTextAlign = 48,
+    SetTextBaseline = 49,
+    SetDirection = 50,
+    FillText = 51,
+    StrokeText = 52,
+    Reset = 53,
 };
 
 struct CanvasPaintStyle {
@@ -91,6 +101,14 @@ struct CanvasState {
     sk_sp<SkImageFilter> filter;
     bool image_smoothing_enabled = true;
     int image_smoothing_quality = 1;  // 0=low, 1=medium, 2=high
+    std::string font_spec = "10px sans-serif";
+    float font_size = 10.0f;
+    int font_weight = 400;
+    SkFontStyle::Slant font_slant = SkFontStyle::kUpright_Slant;
+    std::vector<std::string> font_families = {"sans-serif"};
+    int text_align = 0;     // 0=start, 1=end, 2=left, 3=right, 4=center
+    int text_baseline = 0;  // 0=alphabetic, 1=top, 2=hanging, 3=middle, 4=ideographic, 5=bottom
+    int text_direction = 0; // 0=ltr, 1=rtl
 };
 
 class CanvasInstance {
@@ -101,6 +119,7 @@ class CanvasInstance {
     std::vector<CanvasState> state_stack;
     CanvasState current_state;
     sk_sp<SkData> last_encoded;
+    mutable std::unique_ptr<SatoruFontManager> font_manager;
 
     CanvasInstance(int width, int height);
     ~CanvasInstance();
@@ -108,6 +127,18 @@ class CanvasInstance {
     bool resize(int width, int height);
     int width() const { return bitmap.width(); }
     int height() const { return bitmap.height(); }
+
+    bool load_font(const std::string& name, const uint8_t* data, size_t size);
+    bool measure_text(const std::string& text, double out_metrics[7]) const;
+
+    bool set_pattern_from_bytes(bool is_stroke, const uint8_t* data, size_t size, int repeat_mode,
+                                const double matrix[6], bool has_matrix);
+    bool set_pattern_from_canvas(bool is_stroke, CanvasInstance* src, int repeat_mode,
+                                 const double matrix[6], bool has_matrix);
+
+    void get_transform(double out6[6]) const;
+    bool is_point_in_path(double x, double y, int fill_rule) const;
+    bool is_point_in_stroke(double x, double y) const;
 
     bool exec_batch(const uint8_t* ops, size_t op_count, const double* args, size_t arg_count,
                     const std::vector<std::string>& strings);
@@ -122,12 +153,22 @@ class CanvasInstance {
                      double dy, double dw, double dh, bool has_src_rect);
 
     bool get_image_data(int x, int y, int w, int h, std::vector<uint8_t>& out_rgba) const;
-    bool put_image_data(const uint8_t* rgba, size_t byte_len, int x, int y, int w, int h);
+    bool put_image_data(const uint8_t* rgba, size_t byte_len, int x, int y, int w, int h,
+                        int dirty_x = 0, int dirty_y = 0, int dirty_w = 0, int dirty_h = 0,
+                        bool has_dirty = false);
 
     bool to_converter(ImageConverterInstance* dst) const;
+    bool append_to_converter(ImageConverterInstance* dst, int duration_ms) const;
+    bool to_satoru_image(SatoruInstance* dst, const std::string& name) const;
     const uint8_t* encode(RenderFormat format, float quality, int speed, int& out_size);
 
    private:
+    SatoruFontManager& ensure_font_manager() const;
+    SkFont resolve_sk_font() const;
+    void draw_text_internal(const std::string& text, float x, float y, float max_width,
+                            bool is_stroke);
+    bool set_pattern_from_image(bool is_stroke, const sk_sp<SkImage>& img, int repeat_mode,
+                                const double matrix[6], bool has_matrix);
     SkPaint build_paint(bool is_stroke) const;
     SkPaint build_image_paint() const;
     SkSamplingOptions current_sampling() const;

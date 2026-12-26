@@ -4,6 +4,7 @@
  * free of the wasm bundle.
  */
 import type { FetchLimits } from "wasm-quickjs-dom";
+import type { Canvas } from "./canvas.js";
 import type { HtmlToImageOptions } from "./core.js";
 import { isCloudflareWorkersRuntime } from "./core-resources.js";
 
@@ -76,6 +77,8 @@ export interface ScriptedPage {
   html: string;
   /** The document's final URL (after redirects), for resolving relative resources. */
   baseUrl: string;
+  /** Optional zero-copy Canvas map referenced by `canvas://<id>` URLs in `html`. */
+  canvases?: Record<string, Canvas>;
 }
 
 /** Runs a page's scripts in QuickJS and returns the resulting HTML. */
@@ -119,11 +122,28 @@ export async function applyScripted<T extends HtmlToImageOptions>(options: T, ru
   const width = options.width || 800;
   if (options.url) {
     const page = await run({ url: options.url }, config, width);
-    return { ...rest, url: undefined, value: page.html, baseUrl: options.baseUrl ?? page.baseUrl } as unknown as T;
+    const mergedCanvases = page.canvases
+      ? { ...options.canvases, ...page.canvases }
+      : options.canvases;
+    return {
+      ...rest,
+      url: undefined,
+      value: page.html,
+      baseUrl: options.baseUrl ?? page.baseUrl,
+      ...(mergedCanvases ? { canvases: mergedCanvases } : {}),
+    } as unknown as T;
   }
   if (typeof options.value === "string" && !options.value.startsWith("data:image/")) {
     const page = await run({ html: options.value, baseUrl: options.baseUrl }, config, width);
-    return { ...rest, value: page.html, baseUrl: options.baseUrl ?? page.baseUrl } as unknown as T;
+    const mergedCanvases = page.canvases
+      ? { ...options.canvases, ...page.canvases }
+      : options.canvases;
+    return {
+      ...rest,
+      value: page.html,
+      baseUrl: options.baseUrl ?? page.baseUrl,
+      ...(mergedCanvases ? { canvases: mergedCanvases } : {}),
+    } as unknown as T;
   }
   return rest as unknown as T;
 }

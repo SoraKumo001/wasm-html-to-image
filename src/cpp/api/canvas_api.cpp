@@ -13,9 +13,12 @@
 #include "../core/container_skia_helpers.h"
 #include "../core/image_converter_context.h"
 #include "converter_api.h"
+#include "satoru_api.h"
 #include "include/core/SkColorSpace.h"
+#include "include/core/SkFontMetrics.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkPathUtils.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
@@ -197,6 +200,117 @@ static bool build_gradient_stops(const double* args, size_t& idx, size_t arg_cou
         out_colors.push_back(s.color);
         out_positions.push_back(s.pos);
     }
+    return true;
+}
+
+static bool parse_canvas_font(const std::string& spec, float& out_size, int& out_weight,
+                              SkFontStyle::Slant& out_slant,
+                              std::vector<std::string>& out_families) {
+    if (spec.empty()) return false;
+    int weight = 400;
+    SkFontStyle::Slant slant = SkFontStyle::kUpright_Slant;
+    float size = 0.0f;
+    bool found_size = false;
+
+    size_t i = 0;
+    size_t n = spec.size();
+    auto skip_ws = [&]() {
+        while (i < n && (spec[i] == ' ' || spec[i] == '\t' || spec[i] == '\r' || spec[i] == '\n'))
+            ++i;
+    };
+
+    while (i < n && !found_size) {
+        skip_ws();
+        if (i >= n) break;
+        size_t start = i;
+        while (i < n && spec[i] != ' ' && spec[i] != '\t' && spec[i] != '\r' && spec[i] != '\n')
+            ++i;
+        std::string tok = spec.substr(start, i - start);
+        std::string low = litehtml::lowcase(tok);
+
+        if (low == "italic") {
+            slant = SkFontStyle::kItalic_Slant;
+            continue;
+        }
+        if (low == "oblique") {
+            slant = SkFontStyle::kOblique_Slant;
+            continue;
+        }
+        if (low == "bold" || low == "bolder") {
+            weight = 700;
+            continue;
+        }
+        if (low == "lighter") {
+            weight = 300;
+            continue;
+        }
+        if (low == "normal" || low == "small-caps") {
+            continue;
+        }
+
+        // Check numeric weight (100..900) vs font size (with unit)
+        size_t slash = low.find('/');
+        std::string size_part = (slash != std::string::npos) ? low.substr(0, slash) : low;
+        char* endptr = nullptr;
+        double val = std::strtod(size_part.c_str(), &endptr);
+        if (endptr && endptr != size_part.c_str()) {
+            std::string unit(endptr);
+            if (unit.empty() && val >= 100.0 && val <= 1000.0 && slash == std::string::npos) {
+                weight = (int)val;
+                continue;
+            }
+            if (unit == "px") {
+                size = (float)val;
+                found_size = true;
+            } else if (unit == "pt") {
+                size = (float)(val * (4.0 / 3.0));
+                found_size = true;
+            } else if (unit == "em" || unit == "rem") {
+                size = (float)(val * 16.0);
+                found_size = true;
+            } else if (unit == "%") {
+                size = (float)(val * 0.16);
+                found_size = true;
+            }
+        }
+    }
+
+    if (!found_size || size <= 0.0f) return false;
+
+    skip_ws();
+    std::vector<std::string> families;
+    std::string cur;
+    char quote = 0;
+    for (; i < n; ++i) {
+        char c = spec[i];
+        if (quote) {
+            if (c == quote) {
+                quote = 0;
+            } else {
+                cur.push_back(c);
+            }
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+        } else if (c == ',') {
+            size_t s = cur.find_first_not_of(" \t\r\n");
+            size_t e = cur.find_last_not_of(" \t\r\n");
+            if (s != std::string::npos) families.push_back(cur.substr(s, e - s + 1));
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    {
+        size_t s = cur.find_first_not_of(" \t\r\n");
+        size_t e = cur.find_last_not_of(" \t\r\n");
+        if (s != std::string::npos) families.push_back(cur.substr(s, e - s + 1));
+    }
+    if (families.empty()) families.push_back("sans-serif");
+
+    out_size = size;
+    out_weight = weight;
+    out_slant = slant;
+    out_families = std::move(families);
     return true;
 }
 
@@ -693,6 +807,56 @@ bool CanvasInstance::exec_batch(const uint8_t* ops, size_t op_count, const doubl
                 }
                 break;
             }
+            case CanvasOp::SetFont: {
+                if (!need_strs(1)) return false;
+                const std::string& spec = strings[str_idx++];
+                float sz = current_state.font_size;
+                int wt = current_state.font_weight;
+                SkFontStyle::Slant sl = current_state.font_slant;
+                std::vector<std::string> fams;
+                if (parse_canvas_font(spec, sz, wt, sl, fams)) {
+                    current_state.font_spec = spec;
+                    current_state.font_size = sz;
+                    current_state.font_weight = wt;
+                    current_state.font_slant = sl;
+                    current_state.font_families = std::move(fams);
+                }
+                break;
+            }
+            case CanvasOp::SetTextAlign:
+                if (!need_args(1)) return false;
+                current_state.text_align = (int)args[idx++];
+                break;
+            case CanvasOp::SetTextBaseline:
+                if (!need_args(1)) return false;
+                current_state.text_baseline = (int)args[idx++];
+                break;
+            case CanvasOp::SetDirection:
+                if (!need_args(1)) return false;
+                current_state.text_direction = (int)args[idx++];
+                break;
+            case CanvasOp::FillText:
+            case CanvasOp::StrokeText: {
+                if (!need_args(3) || !need_strs(1)) return false;
+                float x = (float)args[idx];
+                float y = (float)args[idx + 1];
+                float max_w = (float)args[idx + 2];
+                idx += 3;
+                const std::string& text = strings[str_idx++];
+                draw_text_internal(text, x, y, max_w, op == CanvasOp::StrokeText);
+                break;
+            }
+            case CanvasOp::Reset: {
+                if (canvas) {
+                    canvas->restoreToCount(1);
+                    canvas->resetMatrix();
+                }
+                bitmap.eraseColor(SK_ColorTRANSPARENT);
+                state_stack.clear();
+                current_state = CanvasState();
+                path_builder.reset();
+                break;
+            }
             default:
                 return false;
         }
@@ -778,14 +942,227 @@ bool CanvasInstance::get_image_data(int x, int y, int w, int h,
     return bitmap.readPixels(info, out_rgba.data(), (size_t)w * 4, x, y);
 }
 
+SatoruFontManager& CanvasInstance::ensure_font_manager() const {
+    if (!font_manager) {
+        font_manager = std::make_unique<SatoruFontManager>();
+    }
+    return *font_manager;
+}
+
+bool CanvasInstance::load_font(const std::string& name, const uint8_t* data, size_t size) {
+    if (!data || size == 0) return false;
+    return ensure_font_manager().loadFont(name.c_str(), data, (int)size);
+}
+
+SkFont CanvasInstance::resolve_sk_font() const {
+    auto& fm = ensure_font_manager();
+    sk_sp<SkTypeface> tf;
+    for (const auto& fam : current_state.font_families) {
+        auto matched = fm.matchFonts(fam, current_state.font_weight, current_state.font_slant);
+        if (!matched.empty() && matched[0]) {
+            tf = matched[0];
+            break;
+        }
+    }
+    if (!tf) tf = fm.getDefaultTypeface();
+    if (!tf) tf = SkTypeface::MakeEmpty();
+
+    std::unique_ptr<SkFont> created(
+        fm.createSkFont(tf, current_state.font_size, current_state.font_weight));
+    SkFont font = created ? *created : SkFont(tf, current_state.font_size);
+    font.setEdging(SkFont::Edging::kAntiAlias);
+    if (current_state.font_slant != SkFontStyle::kUpright_Slant &&
+        tf->fontStyle().slant() == SkFontStyle::kUpright_Slant) {
+        font.setSkewX(-0.25f);
+    }
+    if (current_state.font_weight >= 600 && tf->fontStyle().weight() < 600) {
+        font.setEmbolden(true);
+    }
+    return font;
+}
+
+bool CanvasInstance::measure_text(const std::string& text, double out_metrics[7]) const {
+    SkFont font = resolve_sk_font();
+    SkRect bounds = SkRect::MakeEmpty();
+    SkScalar adv = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8, &bounds);
+    SkFontMetrics fm;
+    font.getMetrics(&fm);
+
+    out_metrics[0] = (double)adv;
+    out_metrics[1] = (double)(-bounds.fLeft);
+    out_metrics[2] = (double)bounds.fRight;
+    out_metrics[3] = (double)(-bounds.fTop);
+    out_metrics[4] = (double)bounds.fBottom;
+    out_metrics[5] = (double)(-fm.fAscent);
+    out_metrics[6] = (double)fm.fDescent;
+    return true;
+}
+
+void CanvasInstance::draw_text_internal(const std::string& text, float x, float y, float max_width,
+                                        bool is_stroke) {
+    if (!canvas || text.empty()) return;
+    if (max_width == 0.0f) return;
+
+    SkFont font = resolve_sk_font();
+    SkPaint paint = build_paint(is_stroke);
+    SkScalar adv = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
+    SkFontMetrics fm;
+    font.getMetrics(&fm);
+
+    float scale_x = 1.0f;
+    if (max_width > 0.0f && adv > max_width && adv > 0.0f) {
+        scale_x = max_width / adv;
+    }
+    float effective_w = adv * scale_x;
+
+    // Resolve textAlign with direction (0=start, 1=end, 2=left, 3=right, 4=center)
+    int align = current_state.text_align;
+    bool rtl = current_state.text_direction == 1;
+    if (align == 0) align = rtl ? 3 : 2;
+    else if (align == 1) align = rtl ? 2 : 3;
+
+    float dx = 0.0f;
+    if (align == 3) dx = -effective_w;
+    else if (align == 4) dx = -effective_w * 0.5f;
+
+    // Resolve textBaseline (0=alphabetic, 1=top, 2=hanging, 3=middle, 4=ideographic, 5=bottom)
+    float dy = 0.0f;
+    switch (current_state.text_baseline) {
+        case 1:  // top
+            dy = -fm.fAscent;
+            break;
+        case 2:  // hanging
+            dy = -fm.fAscent * 0.8f;
+            break;
+        case 3:  // middle
+            dy = -(fm.fAscent + fm.fDescent) * 0.5f;
+            break;
+        case 4:  // ideographic
+        case 5:  // bottom
+            dy = -fm.fDescent;
+            break;
+        default:  // alphabetic
+            dy = 0.0f;
+            break;
+    }
+
+    if (scale_x < 1.0f) {
+        canvas->save();
+        canvas->translate(x + dx, y + dy);
+        canvas->scale(scale_x, 1.0f);
+        canvas->drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, 0.0f, 0.0f, font,
+                               paint);
+        canvas->restore();
+    } else {
+        canvas->drawSimpleText(text.data(), text.size(), SkTextEncoding::kUTF8, x + dx, y + dy,
+                               font, paint);
+    }
+}
+
+bool CanvasInstance::set_pattern_from_image(bool is_stroke, const sk_sp<SkImage>& img,
+                                            int repeat_mode, const double matrix[6],
+                                            bool has_matrix) {
+    if (!img) return false;
+    SkTileMode tmx = (repeat_mode == 0 || repeat_mode == 1) ? SkTileMode::kRepeat : SkTileMode::kDecal;
+    SkTileMode tmy = (repeat_mode == 0 || repeat_mode == 2) ? SkTileMode::kRepeat : SkTileMode::kDecal;
+    SkMatrix m;
+    if (has_matrix && matrix) {
+        m = SkMatrix::MakeAll((float)matrix[0], (float)matrix[2], (float)matrix[4],
+                              (float)matrix[1], (float)matrix[3], (float)matrix[5], 0, 0, 1);
+    }
+    sk_sp<SkShader> shader =
+        img->makeShader(tmx, tmy, current_sampling(), has_matrix ? &m : nullptr);
+    if (!shader) return false;
+    CanvasPaintStyle& target =
+        is_stroke ? current_state.stroke_style : current_state.fill_style;
+    target.is_shader = true;
+    target.shader = std::move(shader);
+    return true;
+}
+
+bool CanvasInstance::set_pattern_from_bytes(bool is_stroke, const uint8_t* data, size_t size,
+                                            int repeat_mode, const double matrix[6],
+                                            bool has_matrix) {
+    if (!data || size == 0) return false;
+    auto decoded = html_to_image::ImageDecoder::decode(data, size, nullptr);
+    if (!decoded.ok() || decoded.frames.empty()) return false;
+    return set_pattern_from_image(is_stroke, decoded.frames[0].bitmap.asImage(), repeat_mode,
+                                  matrix, has_matrix);
+}
+
+bool CanvasInstance::set_pattern_from_canvas(bool is_stroke, CanvasInstance* src, int repeat_mode,
+                                             const double matrix[6], bool has_matrix) {
+    if (!src) return false;
+    return set_pattern_from_image(is_stroke, src->bitmap.asImage(), repeat_mode, matrix,
+                                  has_matrix);
+}
+
+void CanvasInstance::get_transform(double out6[6]) const {
+    if (!canvas) {
+        out6[0] = 1; out6[1] = 0; out6[2] = 0; out6[3] = 1; out6[4] = 0; out6[5] = 0;
+        return;
+    }
+    SkMatrix m = canvas->getTotalMatrix();
+    out6[0] = (double)m.getScaleX();
+    out6[1] = (double)m.getSkewY();
+    out6[2] = (double)m.getSkewX();
+    out6[3] = (double)m.getScaleY();
+    out6[4] = (double)m.getTranslateX();
+    out6[5] = (double)m.getTranslateY();
+}
+
+bool CanvasInstance::is_point_in_path(double x, double y, int fill_rule) const {
+    SkPoint pt = SkPoint::Make((float)x, (float)y);
+    if (canvas) {
+        SkMatrix inv;
+        if (!canvas->getTotalMatrix().invert(&inv)) return false;
+        pt = inv.mapPoint(pt);
+    }
+    SkPath p = path_builder.snapshot();
+    p.setFillType(fill_rule == 1 ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+    return p.contains(pt.x(), pt.y());
+}
+
+bool CanvasInstance::is_point_in_stroke(double x, double y) const {
+    SkPoint pt = SkPoint::Make((float)x, (float)y);
+    if (canvas) {
+        SkMatrix inv;
+        if (!canvas->getTotalMatrix().invert(&inv)) return false;
+        pt = inv.mapPoint(pt);
+    }
+    SkPath src = path_builder.snapshot();
+    SkPaint paint = build_paint(true);
+    SkPathBuilder dst;
+    skpathutils::FillPathWithPaint(src, paint, &dst);
+    SkPath stroked = dst.detach();
+    return stroked.contains(pt.x(), pt.y());
+}
+
 bool CanvasInstance::put_image_data(const uint8_t* rgba, size_t byte_len, int x, int y, int w,
-                                    int h) {
+                                    int h, int dirty_x, int dirty_y, int dirty_w, int dirty_h,
+                                    bool has_dirty) {
     if (!rgba || w <= 0 || h <= 0 || bitmap.drawsNothing()) return false;
     size_t expected = (size_t)w * (size_t)h * 4;
     if (byte_len < expected) return false;
     SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
     SkPixmap pixmap(info, rgba, (size_t)w * 4);
-    return bitmap.writePixels(pixmap, x, y);
+    if (!has_dirty) {
+        return bitmap.writePixels(pixmap, x, y);
+    }
+    int x0 = dirty_x;
+    int y0 = dirty_y;
+    int x1 = dirty_x + dirty_w;
+    int y1 = dirty_y + dirty_h;
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    x0 = std::max(0, x0);
+    y0 = std::max(0, y0);
+    x1 = std::min(w, x1);
+    y1 = std::min(h, y1);
+    if (x0 >= x1 || y0 >= y1) return true;
+    SkPixmap sub;
+    if (!pixmap.extractSubset(&sub, SkIRect::MakeLTRB(x0, y0, x1, y1))) return false;
+    return bitmap.writePixels(sub, x + x0, y + y0);
 }
 
 bool CanvasInstance::to_converter(ImageConverterInstance* dst) const {
@@ -804,6 +1181,38 @@ bool CanvasInstance::to_converter(ImageConverterInstance* dst) const {
     ConverterImageFrame frame;
     frame.bitmap = std::move(copy);
     dst->frames.push_back(std::move(frame));
+    return true;
+}
+
+bool CanvasInstance::append_to_converter(ImageConverterInstance* dst, int duration_ms) const {
+    if (!dst || bitmap.drawsNothing()) return false;
+    SkBitmap copy;
+    if (!copy.tryAllocPixels(bitmap.info())) return false;
+    if (!bitmap.readPixels(copy.pixmap(), 0, 0)) return false;
+
+    if (dst->frames.empty()) {
+        dst->raw_data = nullptr;
+        dst->original_data = nullptr;
+        dst->original_width = copy.width();
+        dst->original_height = copy.height();
+        dst->original_animation = false;
+        dst->original_format = "png";
+    } else {
+        dst->original_animation = true;
+    }
+    ConverterImageFrame frame;
+    frame.bitmap = std::move(copy);
+    frame.duration = std::max(0, duration_ms);
+    dst->frames.push_back(std::move(frame));
+    return true;
+}
+
+bool CanvasInstance::to_satoru_image(SatoruInstance* dst, const std::string& name) const {
+    if (!dst || name.empty() || bitmap.drawsNothing()) return false;
+    sk_sp<SkImage> img = bitmap.asImage();
+    if (!img) return false;
+    dst->context.loadImageFromSkImage(name.c_str(), std::move(img), name.c_str());
+    dst->resourceManager.markResolved(name, ResourceType::Image);
     return true;
 }
 

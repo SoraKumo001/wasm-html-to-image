@@ -45,6 +45,13 @@ class ResourceManager {
 
     bool has(const std::string& url) const;
 
+    // Mark a URL as already resolved (e.g., pre-populated directly into imageCache) so it is not
+    // emitted as a pending fetch request.
+    void markResolved(const std::string& url, ResourceType type) {
+        m_resolvedUrls[url] = type;
+        m_requestedUrls.insert(url);
+    }
+
     // Media query of a <link rel=stylesheet media=...> still to be fetched.
     void setCssMedia(const std::string& url, const std::string& media) { m_cssMedia[url] = media; }
 
